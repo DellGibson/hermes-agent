@@ -269,11 +269,19 @@ function PreSubmitReviewDialog() {
       return
     }
 
+    const standard =
+      'Review the pre-submit hook feature. Check current code, tests, config defaults, plugin behavior, and Desktop review UI. Return a concise status summary with verified condition, notable concerns, and the recommended next action.'
+    const technicalGaps =
+      'Perform a technical gap review of the Prompt Assist / pre-submit hook implementation. Inspect the generic pre-submit resolver, plugin hook output, Desktop review modal, selected-variant submission path, config gates, tests, and packaged Desktop state. Specifically verify whether each enhancement option changes the actual submitted prompt text, not just the visible option label. Return a concise technical status report with these sections: What changed; Verified evidence; Technical gaps / acceptance coverage; Risks or regressions; Recommended next action.'
+
     void requestPreSubmitReview({
       originalText: 'Review the new hook feature added yesterday and assess how it is holding up so far.',
-      enhancedText:
-        'Review the pre-submit hook feature added yesterday. Check current code, tests, config defaults, and Desktop behavior. Return a concise status summary with verified condition, notable regressions, and recommended next action.',
-      message: 'Prompt Assist suggests tightening the request before sending.',
+      enhancedText: standard,
+      variants: [
+        { id: 'standard', label: 'Standard enhancement', text: standard },
+        { id: 'technical_gaps', label: 'Technical details + gaps', text: technicalGaps }
+      ],
+      message: 'Prompt Assist suggests tightening the request before sending. Choose an enhancement style.',
       metadata: { selected_variant: 'pending' }
     })
   }, [request])

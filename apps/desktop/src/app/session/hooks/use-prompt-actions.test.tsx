@@ -408,15 +408,18 @@ describe('usePromptActions submit / queue drain semantics', () => {
     })
   })
 
-  it('submits the selected pre-submit variant with selected metadata', async () => {
+  it('submits the selected pre-submit variant with selected metadata and full variant text', async () => {
+    const standardPrompt = 'Review the Prompt Assist status. Include verified condition, concerns, and next action.'
+    const technicalPrompt =
+      'Perform a technical gap review of the Prompt Assist / pre-submit hook implementation. Inspect the resolver, plugin output, Desktop review modal, selected-variant submission path, config gates, tests, and packaged Desktop state. Return verified evidence, technical gaps, risks, and the recommended next action.'
     const requestGateway = vi.fn(async (method: string) => {
       if (method === 'hooks.pre_submit.resolve') {
         return {
           action: 'preview',
-          enhancedText: 'standard prompt',
+          enhancedText: standardPrompt,
           variants: [
-            { id: 'standard', label: 'Standard enhancement', text: 'standard prompt' },
-            { id: 'technical_gaps', label: 'Technical details + gaps', text: 'technical prompt' }
+            { id: 'standard', label: 'Standard enhancement', text: standardPrompt },
+            { id: 'technical_gaps', label: 'Technical details + gaps', text: technicalPrompt }
           ],
           metadata: { original_hash: 'abc', selected_variant: 'pending' }
         } as never
@@ -435,9 +438,13 @@ describe('usePromptActions submit / queue drain semantics', () => {
     expect(await submitted).toBe(true)
     expect(requestGateway).toHaveBeenCalledWith('prompt.submit', {
       session_id: RUNTIME_SESSION_ID,
-      text: 'technical prompt',
+      text: technicalPrompt,
       pre_submit: { original_hash: 'abc', selected_variant: 'technical_gaps' }
     })
+    expect(requestGateway).not.toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ text: standardPrompt })
+    )
   })
 
   it('clears a leftover interrupted flag on a fresh submit (so the new turn streams)', async () => {

@@ -56,15 +56,22 @@ def test_rewrite_maps_to_submit_rewrite():
 
 
 def test_preview_preserves_valid_variants_for_desktop_choice():
+    standard_text = "Review the Prompt Assist status. Include verified condition, concerns, and next action."
+    technical_text = (
+        "Perform a technical gap review of the Prompt Assist / pre-submit hook implementation. "
+        "Inspect the resolver, plugin output, Desktop review modal, selected-variant submission path, "
+        "config gates, tests, and packaged Desktop state. Return verified evidence, technical gaps, "
+        "risks, and the recommended next action."
+    )
     merged = merge_pre_submit_results(
         [
             {
                 "hook": "prompt_assist",
                 "action": "preview",
-                "text": "standard text",
+                "text": standard_text,
                 "variants": [
-                    {"id": "standard", "label": "Standard enhancement", "text": "standard text"},
-                    {"id": "technical_gaps", "label": "Technical details + gaps", "text": "technical text"},
+                    {"id": "standard", "label": "Standard enhancement", "text": standard_text},
+                    {"id": "technical_gaps", "label": "Technical details + gaps", "text": technical_text},
                     {"id": "bad", "label": "Missing text"},
                 ],
             }
@@ -73,9 +80,12 @@ def test_preview_preserves_valid_variants_for_desktop_choice():
     )
 
     assert merged["action"] == "preview"
-    assert merged["enhancedText"] == "standard text"
+    assert merged["enhancedText"] == standard_text
     assert merged["variants"] == [
-        {"id": "standard", "label": "Standard enhancement", "text": "standard text"},
-        {"id": "technical_gaps", "label": "Technical details + gaps", "text": "technical text"},
+        {"id": "standard", "label": "Standard enhancement", "text": standard_text},
+        {"id": "technical_gaps", "label": "Technical details + gaps", "text": technical_text},
     ]
+    assert merged["variants"][1]["text"] != merged["enhancedText"]
+    assert "technical gap review" in merged["variants"][1]["text"]
+    assert "selected-variant submission path" in merged["variants"][1]["text"]
     assert merged["metadata"]["selected_variant"] == "pending"
