@@ -366,6 +366,24 @@ tool_loop_guardrails:
     idempotent_no_progress: 5
 
 # =============================================================================
+# Hooks
+# =============================================================================
+# Generic plugin hook pipelines. Disabled by default so updates do not change
+# runtime behavior unless you explicitly opt in.
+hooks:
+  pre_submit:
+    # Run plugin hooks before a user draft is persisted or dispatched.
+    enabled: false
+    # Maximum time a resolver should spend on pre-submit hooks.
+    timeout_seconds: 6
+    # When true, hook errors submit the original text instead of blocking input.
+    fail_open: true
+    surfaces:
+      desktop: false
+      cli: false
+      gateway: false
+
+# =============================================================================
 # Context Compression (Auto-shrinks long conversations)
 # =============================================================================
 # When conversation approaches model's context limit, middle turns are

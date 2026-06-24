@@ -153,6 +153,11 @@ VALID_HOOKS: Set[str] = {
     #   {"action": "allow"}  /  None             -> normal dispatch
     # Kwargs: event: MessageEvent, gateway: GatewayRunner, session_store.
     "pre_gateway_dispatch",
+    # Pre-submit hook. Fired before a user draft is persisted or dispatched as
+    # a conversation turn. Plugins may return typed decisions consumed by the
+    # caller-specific resolver. Core callers must apply config gates, timeouts,
+    # and conservative fail-open/fail-closed policy.
+    "pre_submit",
     # Approval lifecycle hooks. Fired by tools/approval.py when a dangerous
     # command needs user approval -- fires BOTH for CLI-interactive prompts
     # and for gateway/ACP approvals (Telegram, Discord, Slack, TUI, etc.).

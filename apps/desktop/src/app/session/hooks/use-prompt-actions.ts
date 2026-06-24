@@ -56,6 +56,8 @@ import {
 } from '@/store/session'
 import { clearSessionSubagents } from '@/store/subagents'
 import { clearSessionTodos } from '@/store/todos'
+import { requestPreSubmitReview } from '@/store/pre-submit-review'
+import type { PreSubmitHookMetadata, PreSubmitResolveResponse } from '@/types/hermes'
 
 import type {
   ClientSessionState,
@@ -549,11 +551,75 @@ export function usePromptActions({
 
   const submitPromptText = useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
-      const visibleText = rawText.trim()
       const usingComposerAttachments = !options?.attachments
       const attachments = options?.attachments ?? $composerAttachments.get()
+      let promptText = rawText
+      let preSubmitMetadata: PreSubmitHookMetadata | undefined
 
-      const terminalContextBlocks = terminalContextBlocksFromDraft(rawText).join('\n\n')
+      if (!options?.fromQueue && attachments.length === 0) {
+        try {
+          const decision = await requestGateway<PreSubmitResolveResponse>('hooks.pre_submit.resolve', {
+            surface: 'desktop',
+            text: rawText,
+            has_attachments: false
+          })
+
+          if (decision?.metadata) {
+            preSubmitMetadata = { ...decision.metadata, selected_variant: 'original' }
+          }
+
+          if (decision?.action === 'block') {
+            notify({
+              kind: 'error',
+              title: 'Prompt blocked',
+              message: decision.message || 'Blocked by pre-submit hook.'
+            })
+
+            return false
+          }
+
+          if (decision?.action === 'preview' && decision.enhancedText) {
+            const choice = await requestPreSubmitReview({
+              originalText: rawText,
+              enhancedText: decision.enhancedText,
+              variants: decision.variants,
+              message: decision.message,
+              metadata: decision.metadata
+            })
+
+            if (choice === 'cancel') {
+              return false
+            }
+
+            if (choice === 'enhanced') {
+              promptText = decision.enhancedText
+              preSubmitMetadata = { ...preSubmitMetadata, selected_variant: 'enhanced' }
+            } else if (choice.startsWith('variant:')) {
+              const variantId = choice.slice('variant:'.length)
+              const selected = decision.variants?.find(variant => variant.id === variantId)
+              if (selected) {
+                promptText = selected.text
+                preSubmitMetadata = { ...preSubmitMetadata, selected_variant: selected.id }
+              } else {
+                preSubmitMetadata = { ...preSubmitMetadata, selected_variant: 'original' }
+              }
+            } else {
+              preSubmitMetadata = { ...preSubmitMetadata, selected_variant: 'original' }
+            }
+          }
+
+          if (decision?.action === 'submit_rewrite' && decision.enhancedText) {
+            promptText = decision.enhancedText
+            preSubmitMetadata = { ...preSubmitMetadata, selected_variant: 'enhanced' }
+          }
+        } catch {
+          // Pre-submit hooks fail open: the original user text still submits.
+        }
+      }
+
+      const visibleText = promptText.trim()
+
+      const terminalContextBlocks = terminalContextBlocksFromDraft(promptText).join('\n\n')
       const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -707,7 +773,13 @@ export function usePromptActions({
         let submitErr: unknown = null
 
         try {
-          await withSessionBusyRetry(() => requestGateway('prompt.submit', { session_id: sessionId, text }))
+          await withSessionBusyRetry(() =>
+            requestGateway('prompt.submit', {
+              session_id: sessionId,
+              text,
+              ...(preSubmitMetadata ? { pre_submit: preSubmitMetadata } : {})
+            })
+          )
         } catch (firstErr) {
           if (isSessionNotFoundError(firstErr) && selectedStoredSessionIdRef.current) {
             // Re-register the session in the gateway and get a fresh live ID.
@@ -719,7 +791,13 @@ export function usePromptActions({
 
             if (recoveredId) {
               activeSessionIdRef.current = recoveredId
-              await withSessionBusyRetry(() => requestGateway('prompt.submit', { session_id: recoveredId, text }))
+              await withSessionBusyRetry(() =>
+                requestGateway('prompt.submit', {
+                  session_id: recoveredId,
+                  text,
+                  ...(preSubmitMetadata ? { pre_submit: preSubmitMetadata } : {})
+                })
+              )
             } else {
               submitErr = firstErr
             }

@@ -199,6 +199,28 @@ export interface GatewayReadyPayload {
   skin?: unknown
 }
 
+export interface PreSubmitHookMetadata {
+  original_hash?: string
+  selected_hash?: string
+  selected_variant?: 'pending' | 'original' | 'enhanced' | string
+  hooks?: Array<Record<string, unknown>>
+  [key: string]: unknown
+}
+
+export interface PreSubmitVariant {
+  id: string
+  label: string
+  text: string
+}
+
+export interface PreSubmitResolveResponse {
+  action: 'submit_original' | 'preview' | 'submit_rewrite' | 'block'
+  enhancedText?: string
+  message?: string
+  metadata?: PreSubmitHookMetadata
+  variants?: PreSubmitVariant[]
+}
+
 export interface HermesConfig {
   agent?: {
     reasoning_effort?: string

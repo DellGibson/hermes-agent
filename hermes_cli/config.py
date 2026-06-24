@@ -2240,12 +2240,26 @@ DEFAULT_CONFIG = {
 
     # Shell-script hooks — declarative bridge that invokes shell scripts
     # on plugin-hook events (pre_tool_call, post_tool_call, pre_llm_call,
-    # subagent_stop, etc.).  Each entry maps an event name to a list of
-    # {matcher, command, timeout} dicts.  First registration of a new
-    # command prompts the user for consent; subsequent runs reuse the
-    # stored approval from ~/.hermes/shell-hooks-allowlist.json.
-    # See `website/docs/user-guide/features/hooks.md` for schema + examples.
-    "hooks": {},
+    # subagent_stop, etc.).  Each shell-hook entry maps an event name to a list
+    # of {matcher, command, timeout} dicts.  `pre_submit` is a reserved generic
+    # plugin hook pipeline config object, not a shell-hook command list.
+    # First registration of a new command prompts the user for consent;
+    # subsequent runs reuse the stored approval from
+    # ~/.hermes/shell-hooks-allowlist.json. See
+    # `website/docs/user-guide/features/hooks.md` for shell-hook schema +
+    # examples.
+    "hooks": {
+        "pre_submit": {
+            "enabled": False,
+            "timeout_seconds": 6,
+            "fail_open": True,
+            "surfaces": {
+                "desktop": False,
+                "cli": False,
+                "gateway": False,
+            },
+        },
+    },
 
     # Auto-accept shell-hook registrations without a TTY prompt.  Also
     # toggleable per-invocation via --accept-hooks or HERMES_ACCEPT_HOOKS=1.

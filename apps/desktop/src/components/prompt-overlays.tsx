@@ -16,9 +16,15 @@ import {
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { KeyRound, Loader2, Lock } from '@/lib/icons'
+import { KeyRound, Loader2, Lock, Sparkles } from '@/lib/icons'
 import { $gateway } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
+import {
+  $preSubmitReview,
+  requestPreSubmitReview,
+  resolvePreSubmitReview,
+  type PreSubmitReviewChoice
+} from '@/store/pre-submit-review'
 import { $secretRequest, $sudoRequest, clearSecretRequest, clearSudoRequest } from '@/store/prompts'
 
 // Renders the modal mid-turn prompts the gateway raises and waits on: sudo
@@ -224,10 +230,127 @@ function SecretDialog() {
   )
 }
 
+function PreSubmitReviewDialog() {
+  const request = useStore($preSubmitReview)
+  const variants = request?.variants?.length
+    ? request.variants
+    : request
+      ? [{ id: 'enhanced', label: 'Suggested', text: request.enhancedText }]
+      : []
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('')
+
+  useEffect(() => {
+    setSelectedVariantId(variants[0]?.id ?? '')
+  }, [request?.requestId])
+
+  const choose = useCallback(
+    (choice: PreSubmitReviewChoice) => {
+      if (request) {
+        resolvePreSubmitReview(request.requestId, choice)
+      }
+    },
+    [request]
+  )
+
+  const sendSelected = useCallback(() => {
+    if (!selectedVariantId) {
+      choose('enhanced')
+      return
+    }
+    choose(selectedVariantId === 'enhanced' ? 'enhanced' : `variant:${selectedVariantId}`)
+  }, [choose, selectedVariantId])
+
+  useEffect(() => {
+    if (!import.meta.env.DEV || typeof window === 'undefined') {
+      return
+    }
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('pre_submit_preview') !== '1' || request) {
+      return
+    }
+
+    void requestPreSubmitReview({
+      originalText: 'Review the new hook feature added yesterday and assess how it is holding up so far.',
+      enhancedText:
+        'Review the pre-submit hook feature added yesterday. Check current code, tests, config defaults, and Desktop behavior. Return a concise status summary with verified condition, notable regressions, and recommended next action.',
+      message: 'Prompt Assist suggests tightening the request before sending.',
+      metadata: { selected_variant: 'pending' }
+    })
+  }, [request])
+
+  if (!request) {
+    return null
+  }
+
+  return (
+    <Dialog onOpenChange={open => !open && choose('cancel')} open>
+      <DialogContent className="z-[1500] max-w-3xl" showCloseButton={false}>
+        <DialogHeader>
+          <DialogTitle icon={Sparkles}>Review enhanced prompt</DialogTitle>
+          <DialogDescription>
+            {request.message || 'A pre-submit hook suggested a safer, clearer version. Choose what to send.'}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-3">
+          <section className="rounded-xl border border-border/70 bg-muted/30 p-3">
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Original</div>
+            <p className="max-h-40 overflow-auto whitespace-pre-wrap text-sm leading-6 text-foreground/85">
+              {request.originalText}
+            </p>
+          </section>
+
+          <div className="grid gap-2 md:grid-cols-2">
+            {variants.map(variant => {
+              const selected = variant.id === selectedVariantId
+              return (
+                <button
+                  className={`rounded-xl border p-3 text-left transition ${
+                    selected
+                      ? 'border-primary/45 bg-primary/10 ring-1 ring-primary/20'
+                      : 'border-border/70 bg-muted/20 hover:border-primary/30 hover:bg-muted/35'
+                  }`}
+                  key={variant.id}
+                  onClick={() => setSelectedVariantId(variant.id)}
+                  type="button"
+                >
+                  <div
+                    className={`mb-2 text-xs font-semibold uppercase tracking-wide ${
+                      selected ? 'text-primary' : 'text-muted-foreground'
+                    }`}
+                  >
+                    {variant.label}
+                  </div>
+                  <p className="max-h-52 overflow-auto whitespace-pre-wrap text-sm leading-6 text-foreground">
+                    {variant.text}
+                  </p>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button onClick={() => choose('cancel')} type="button" variant="ghost">
+            Cancel
+          </Button>
+          <Button onClick={() => choose('original')} type="button" variant="secondary">
+            Send original
+          </Button>
+          <Button onClick={sendSelected} type="button">
+            Send selected
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function PromptOverlays() {
   return (
     <>
       <PendingApprovalFallback />
+      <PreSubmitReviewDialog />
       <SudoDialog />
       <SecretDialog />
     </>

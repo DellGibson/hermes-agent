@@ -6203,9 +6203,74 @@ def _(rid, params: dict) -> dict:
 # ── Methods: prompt ──────────────────────────────────────────────────
 
 
+def _attach_pre_submit_metadata_to_last_user(
+    messages: list[dict], pre_submit: dict | None
+) -> list[dict]:
+    """Return messages with pre-submit metadata stamped on the last user turn."""
+    updated = [dict(msg) if isinstance(msg, dict) else msg for msg in messages]
+    if not pre_submit:
+        return updated
+    for msg in reversed(updated):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            msg["pre_submit"] = dict(pre_submit)
+            break
+    return updated
+
+
+@method("hooks.pre_submit.resolve")
+def _(rid, params: dict) -> dict:
+    text = params.get("text", "")
+    if not isinstance(text, str):
+        text = str(text or "")
+    surface = str(params.get("surface") or "desktop").lower()
+    has_attachments = bool(params.get("has_attachments"))
+    is_approval_context = bool(params.get("is_approval_context"))
+    session_id = str(params.get("session_id") or "")
+
+    from agent.pre_submit_hooks import merge_pre_submit_results
+    from hermes_cli.config import cfg_get
+
+    try:
+        cfg = _load_cfg()
+    except Exception:
+        cfg = {}
+
+    enabled = bool(cfg_get(cfg, "hooks", "pre_submit", "enabled", default=False))
+    fail_open = bool(cfg_get(cfg, "hooks", "pre_submit", "fail_open", default=True))
+    surface_enabled = bool(
+        cfg_get(cfg, "hooks", "pre_submit", "surfaces", surface, default=False)
+    )
+
+    if not enabled or not surface_enabled:
+        return _ok(rid, merge_pre_submit_results([], original_text=text))
+
+    try:
+        from hermes_cli.plugins import discover_plugins, invoke_hook
+
+        discover_plugins()
+        results = invoke_hook(
+            "pre_submit",
+            surface=surface,
+            text=text,
+            session_id=session_id,
+            has_attachments=has_attachments,
+            is_approval_context=is_approval_context,
+        )
+        return _ok(rid, merge_pre_submit_results(results, original_text=text))
+    except Exception as exc:
+        if fail_open:
+            merged = merge_pre_submit_results([], original_text=text)
+            merged.setdefault("metadata", {})["error"] = str(exc)
+            return _ok(rid, merged)
+        return _err(rid, 5020, f"pre-submit hook failed: {exc}")
+
+
 @method("prompt.submit")
 def _(rid, params: dict) -> dict:
     sid, text = params.get("session_id", ""), params.get("text", "")
+    pre_submit = (
+        params.get("pre_submit") if isinstance(params.get("pre_submit"), dict) else None
+    )
     truncate_user_ordinal = params.get("truncate_before_user_ordinal")
     session, err = _sess_nowait(params, rid)
     if err:
@@ -6266,7 +6331,7 @@ def _(rid, params: dict) -> dict:
                 session["running"] = False
                 _clear_inflight_turn(session)
             return
-        _run_prompt_submit(rid, sid, session, text)
+        _run_prompt_submit(rid, sid, session, text, pre_submit=pre_submit)
 
     threading.Thread(target=run_after_agent_ready, daemon=True).start()
     return _ok(rid, {"status": "streaming"})
@@ -6468,7 +6533,9 @@ def _start_notification_poller(sid: str, session: dict) -> threading.Event:
     return stop
 
 
-def _run_prompt_submit(rid, sid: str, session: dict, text: Any) -> None:
+def _run_prompt_submit(
+    rid, sid: str, session: dict, text: Any, pre_submit=None
+) -> None:
     with session["history_lock"]:
         history = list(session["history"])
         history_version = int(session.get("history_version", 0))
@@ -6620,10 +6687,13 @@ def _run_prompt_submit(rid, sid: str, session: dict, text: Any) -> None:
             status_note = None
             if isinstance(result, dict):
                 if isinstance(result.get("messages"), list):
+                    result_messages = _attach_pre_submit_metadata_to_last_user(
+                        result["messages"], pre_submit
+                    )
                     with session["history_lock"]:
                         current_version = int(session.get("history_version", 0))
                         if current_version == history_version:
-                            session["history"] = result["messages"]
+                            session["history"] = result_messages
                             session["history_version"] = history_version + 1
                         else:
                             # History mutated externally during the turn

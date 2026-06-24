@@ -1,0 +1,223 @@
+plan: docs/plans/2026-06-23-update-survivable-pre-submit-hooks.md
+constraints:
+  no_commit: true
+  no_push: true
+  no_stash_apply_or_pop_without_approval: true
+  no_hermes_restart_without_approval: true
+  no_live_config_enablement_without_approval: true
+  no_user_plugin_write_without_approval: true
+  no_desktop_app_repack_without_approval: true
+  default_runtime_state: disabled_by_default
+items:
+  - task_id: "1"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - hermes_cli/plugins.py
+      - tests/hermes_cli/test_plugins.py
+    verification_commands:
+      - python -m pytest tests/hermes_cli/test_plugins.py::TestPluginHooks::test_valid_hooks_include_pre_submit -q
+    verification_result: "1 passed in 0.08s"
+    reviewer: cricket
+    notes: "Added pre_submit to VALID_HOOKS only; no behavior change."
+  - task_id: "2"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - agent/pre_submit_hooks.py
+      - tests/agent/test_pre_submit_hooks.py
+    verification_commands:
+      - python -m pytest tests/agent/test_pre_submit_hooks.py -q
+      - python3 -m py_compile agent/pre_submit_hooks.py
+    verification_result: "6 passed in 0.11s; py_compile exit 0"
+    reviewer: cricket
+    notes: "Decision normalization/merge policy independent of Prompt Assist."
+  - task_id: "3"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - hermes_cli/config.py
+      - cli-config.yaml.example
+      - website/docs/user-guide/configuration.md
+    verification_commands:
+      - python - <<'PY'
+        from hermes_cli.config import DEFAULT_CONFIG
+        pre = DEFAULT_CONFIG['hooks']['pre_submit']
+        assert pre['enabled'] is False
+        assert pre['fail_open'] is True
+        assert pre['surfaces']['desktop'] is False
+        print('ok')
+        PY
+      - git diff --check -- hermes_cli/config.py cli-config.yaml.example website/docs/user-guide/configuration.md
+      - python3 -m py_compile hermes_cli/config.py
+    verification_result: "config probe printed ok; diff check clean; py_compile exit 0"
+    reviewer: cricket
+    notes: "Behavioral settings belong in config.yaml, not .env. pre_submit is nested under existing hooks config key as a reserved object."
+  - task_id: "4"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - tui_gateway/server.py
+      - tests/test_tui_gateway_server.py
+    verification_commands:
+      - python -m pytest tests/test_tui_gateway_server.py::test_pre_submit_resolve_disabled_by_default tests/test_tui_gateway_server.py::test_pre_submit_resolve_uses_plugin_hook -q
+      - python3 -m py_compile tui_gateway/server.py agent/pre_submit_hooks.py
+    verification_result: "2 passed in 0.16s; py_compile exit 0"
+    reviewer: cricket
+    notes: "Generic resolver disabled by default; plugin hook path mocked."
+  - task_id: "5"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - tui_gateway/server.py
+      - tests/test_tui_gateway_server.py
+    verification_commands:
+      - python -m pytest tests/test_tui_gateway_server.py::test_prompt_submit_pre_submit_metadata_attaches_to_last_user_message tests/test_tui_gateway_server.py::test_prompt_submit_pre_submit_metadata_ignores_empty_metadata -q
+      - python3 -m py_compile tui_gateway/server.py
+    verification_result: "2 passed in 0.16s; py_compile exit 0"
+    reviewer: cricket
+    notes: "Metadata only; helper stamps metadata onto the last returned user message without persisting raw original+enhanced text."
+  - task_id: "6"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - apps/desktop/src/types/hermes.ts
+    verification_commands:
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop typecheck
+    verification_result: "tsc -p . --noEmit passed"
+    reviewer: cricket
+    notes: "Desktop types only."
+  - task_id: "7"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - apps/desktop/src/app/session/hooks/use-prompt-actions.ts
+      - apps/desktop/src/app/session/hooks/use-prompt-actions.test.tsx
+    verification_commands:
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop test:ui -- src/app/session/hooks/use-prompt-actions.test.tsx
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop typecheck
+    verification_result: "36 Desktop hook tests passed; tsc -p . --noEmit passed"
+    reviewer: cricket
+    notes: "Resolver call fails open, text-only submits are preflighted, trusted submit_rewrite is supported, preview remains conservative/original until review UI task. Attachment and queue paths remain unchanged."
+  - task_id: "8"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - apps/desktop/src/components/prompt-overlays.tsx
+      - apps/desktop/src/store/pre-submit-review.ts
+      - apps/desktop/src/store/pre-submit-review.test.ts
+      - apps/desktop/src/app/session/hooks/use-prompt-actions.ts
+    verification_commands:
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop typecheck
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop test:ui -- src/store/pre-submit-review.test.ts src/app/session/hooks/use-prompt-actions.test.tsx
+    verification_result: "tsc -p . --noEmit passed; 38 UI/store tests passed"
+    reviewer: cricket
+    notes: "Modal review UI implemented for preview decisions with Cancel, Send original, and Send suggested. Dev-only screenshot affordance: ?pre_submit_preview=1."
+  - task_id: "8.1"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - agent/pre_submit_hooks.py
+      - tests/agent/test_pre_submit_hooks.py
+      - apps/desktop/src/types/hermes.ts
+      - apps/desktop/src/store/pre-submit-review.ts
+      - apps/desktop/src/store/pre-submit-review.test.ts
+      - apps/desktop/src/components/prompt-overlays.tsx
+      - apps/desktop/src/app/session/hooks/use-prompt-actions.ts
+      - apps/desktop/src/app/session/hooks/use-prompt-actions.test.tsx
+      - /Users/ivy/.hermes/plugins/prompt_assist/__init__.py
+      - /Applications/Hermes.app/Contents/Resources/app.asar
+    verification_commands:
+      - python -m pytest tests/agent/test_pre_submit_hooks.py tests/test_tui_gateway_server.py::test_pre_submit_resolve_disabled_by_default tests/test_tui_gateway_server.py::test_pre_submit_resolve_uses_plugin_hook -q
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop test:ui -- src/store/pre-submit-review.test.ts src/app/session/hooks/use-prompt-actions.test.tsx
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop typecheck
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop build
+    verification_result: "9 backend tests passed; 40 Desktop store/hook tests passed; Desktop typecheck passed; Desktop build passed; installed app.asar contains variant UI strings."
+    reviewer: cricket
+    notes: "Added selectable Prompt Assist variants: Standard enhancement and Technical details + gaps. Backend keeps enhancedText compatibility and passes variants through. Installed app.asar backup: /Applications/Hermes.app/Contents/Resources/app.asar.backup-pre-submit-variants-20260624-055244. Desktop app restart still required to load the new bundle."
+  - task_id: "9"
+    owner: mixed
+    implementation_status: implemented
+    verification_status: verified
+    changed_paths:
+      - /Users/ivy/.hermes/plugins/prompt_assist/plugin.yaml
+      - /Users/ivy/.hermes/plugins/prompt_assist/__init__.py
+      - /Users/ivy/.hermes/config.yaml
+    verification_commands:
+      - PYTHONPATH=. python3 -m py_compile /Users/ivy/.hermes/plugins/prompt_assist/__init__.py
+      - PYTHONPATH=. python - <<'PY'
+        from hermes_cli.plugins import discover_plugins, invoke_hook
+        discover_plugins(force=True)
+        print(invoke_hook('pre_submit', surface='desktop', text='Review the new hook feature added yesterday and assess how it is holding up so far.', has_attachments=False, is_approval_context=False))
+        PY
+      - PYTHONPATH=. python - <<'PY'
+        from tui_gateway import server
+        resp = server.handle_request({'id':'live-pre-submit-test','method':'hooks.pre_submit.resolve','params':{'surface':'desktop','text':'Review the new hook feature added yesterday and assess how it is holding up so far.','has_attachments':False,'is_approval_context':False,'session_id':'manual-test'}})
+        assert resp['result']['action'] == 'preview'
+        PY
+    verification_result: "Plugin compiles; invoke_hook returns preview; hooks.pre_submit.resolve returns preview with enhancedText."
+    reviewer: cricket
+    notes: "George approved live plugin creation by saying 'run it'. Config backup: /Users/ivy/.hermes/config.yaml.backup-pre-submit-20260624-051829. Deterministic, Desktop-only, fail-open, review-required, no LLM calls."
+  - task_id: "10"
+    owner: mixed
+    implementation_status: blocked
+    verification_status: blocked
+    changed_paths: []
+    verification_commands:
+      - python -m pytest tests/plugins/test_prompt_assist_plugin.py -q
+    verification_result: ""
+    reviewer: cricket
+    notes: "Blocked pending deterministic plugin stability and approval for optional LLM-backed mode."
+  - task_id: "11"
+    owner: mixed
+    implementation_status: pending
+    verification_status: pending
+    changed_paths: []
+    verification_commands:
+      - python -m pytest tests/hermes_cli/test_hooks_cli.py -q
+    verification_result: ""
+    reviewer: cricket
+    notes: "Scaling/polish task; not required for first milestone."
+  - task_id: "12"
+    owner: mixed
+    implementation_status: pending
+    verification_status: pending
+    changed_paths: []
+    verification_commands:
+      - python -m pytest tests/hermes_cli/test_hook_update_resilience.py -q
+    verification_result: ""
+    reviewer: cricket
+    notes: "Temp HERMES_HOME test for user plugin discovery and disable behavior."
+  - task_id: "13"
+    owner: mixed
+    implementation_status: pending
+    verification_status: pending
+    changed_paths: []
+    verification_commands:
+      - git diff --check -- docs/pre-submit-hooks.md website/docs/user-guide/features/pre-submit-hooks.md
+    verification_result: ""
+    reviewer: cricket
+    notes: "Docs/runbook."
+  - task_id: "14"
+    owner: cricket
+    implementation_status: pending
+    verification_status: pending
+    changed_paths: []
+    verification_commands:
+      - python -m pytest tests/agent/test_pre_submit_hooks.py tests/test_tui_gateway_server.py::test_pre_submit_resolve_disabled_by_default tests/test_tui_gateway_server.py::test_pre_submit_resolve_uses_plugin_hook -q
+      - python -m pytest tests/hermes_cli/test_plugins.py -q
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop test:ui -- src/app/session/hooks/use-prompt-actions.test.tsx
+      - PATH="$HOME/.local/bin:$PATH" npm run -w apps/desktop typecheck
+      - python3 -m py_compile agent/pre_submit_hooks.py tui_gateway/server.py hermes_cli/plugins.py hermes_cli/config.py
+    verification_result: ""
+    reviewer: cricket
+    notes: "Final integration verification before any commit/restart/live enablement."

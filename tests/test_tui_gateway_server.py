@@ -14,6 +14,86 @@ from hermes_cli.active_sessions import active_session_registry_snapshot
 from tui_gateway import server
 
 
+def test_pre_submit_resolve_disabled_by_default(monkeypatch):
+    monkeypatch.setattr(server, "_load_cfg", lambda: {})
+
+    resp = server.handle_request(
+        {
+            "id": "pre-submit-disabled",
+            "method": "hooks.pre_submit.resolve",
+            "params": {"surface": "desktop", "text": "rough prompt"},
+        }
+    )
+
+    assert resp is not None
+    assert "error" not in resp
+    assert resp["result"]["action"] == "submit_original"
+    assert resp["result"]["metadata"]["hooks"] == []
+
+
+def test_prompt_submit_pre_submit_metadata_attaches_to_last_user_message():
+    messages = [
+        {"role": "user", "content": "selected text"},
+        {"role": "assistant", "content": "reply"},
+    ]
+    metadata = {"selected_variant": "enhanced", "original_hash": "abc"}
+
+    updated = server._attach_pre_submit_metadata_to_last_user(messages, metadata)
+
+    assert updated[-2]["pre_submit"] == metadata
+    assert messages[-2].get("pre_submit") is None
+
+
+def test_prompt_submit_pre_submit_metadata_ignores_empty_metadata():
+    messages = [{"role": "user", "content": "selected text"}]
+
+    updated = server._attach_pre_submit_metadata_to_last_user(messages, None)
+
+    assert updated == messages
+    assert updated is not messages
+
+
+def test_pre_submit_resolve_uses_plugin_hook(monkeypatch):
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {
+            "hooks": {
+                "pre_submit": {
+                    "enabled": True,
+                    "timeout_seconds": 6,
+                    "fail_open": True,
+                    "surfaces": {"desktop": True},
+                }
+            }
+        },
+    )
+
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "hermes_cli.plugins.invoke_hook",
+        lambda name, **kwargs: [
+            {"hook": "test", "action": "preview", "text": "clean prompt"}
+        ]
+        if name == "pre_submit"
+        else [],
+    )
+
+    resp = server.handle_request(
+        {
+            "id": "pre-submit-preview",
+            "method": "hooks.pre_submit.resolve",
+            "params": {"surface": "desktop", "text": "rough prompt"},
+        }
+    )
+
+    assert resp is not None
+    assert "error" not in resp
+    assert resp["result"]["action"] == "preview"
+    assert resp["result"]["enhancedText"] == "clean prompt"
+    assert resp["result"]["metadata"]["selected_variant"] == "pending"
+
+
 def test_session_create_rejects_at_active_session_limit(monkeypatch, tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir()

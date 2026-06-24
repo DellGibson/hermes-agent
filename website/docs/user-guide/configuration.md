@@ -91,6 +91,24 @@ You can also set `providers.<id>.stale_timeout_seconds` for the non-streaming st
 
 Leaving these unset keeps the legacy defaults (`HERMES_API_TIMEOUT=1800`s, `HERMES_API_CALL_STALE_TIMEOUT=90`s, native Anthropic 900s). The non-streaming stale detector is auto-disabled for local endpoints when left implicit and can scale upward for very large contexts. Not currently wired for AWS Bedrock (both `bedrock_converse` and AnthropicBedrock SDK paths use boto3 with its own timeout configuration). See the commented example in [`cli-config.yaml.example`](https://github.com/NousResearch/hermes-agent/blob/main/cli-config.yaml.example).
 
+## Hook Pipelines
+
+Hermes can expose generic plugin hook pipelines through `config.yaml`. Pre-submit hooks run before a user draft is persisted or dispatched as a conversation turn. They are disabled by default, plugin-driven, and should fail open unless you explicitly prefer blocking behavior.
+
+```yaml
+hooks:
+  pre_submit:
+    enabled: false
+    timeout_seconds: 6
+    fail_open: true
+    surfaces:
+      desktop: false
+      cli: false
+      gateway: false
+```
+
+Behavioral hook settings belong in `config.yaml`, not `.env`. User-installed hook implementations live in plugins and only run when both the plugin and the relevant hook surface are enabled.
+
 ## Update Behavior
 
 `hermes update` settings live under `updates` in `config.yaml`:

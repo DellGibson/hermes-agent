@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { textPart } from '@/lib/chat-messages'
 import { $composerAttachments, type ComposerAttachment } from '@/store/composer'
+import { $preSubmitReview, resolvePreSubmitReview } from '@/store/pre-submit-review'
 import { $busy, $connection, $messages, $sessions, setSessions } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -241,12 +242,17 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
 
     await handle!.submitText('/goal write the implementation plan')
 
-    expect(calls.map(c => c.method)).toEqual(['slash.exec', 'prompt.submit'])
+    expect(calls.map(c => c.method)).toEqual(['slash.exec', 'hooks.pre_submit.resolve', 'prompt.submit'])
     expect(calls[0]?.params).toEqual({
       command: 'goal write the implementation plan',
       session_id: RUNTIME_SESSION_ID
     })
     expect(calls[1]?.params).toEqual({
+      surface: 'desktop',
+      text: 'write the implementation plan',
+      has_attachments: false
+    })
+    expect(calls[2]?.params).toEqual({
       session_id: RUNTIME_SESSION_ID,
       text: 'write the implementation plan'
     })
@@ -332,6 +338,106 @@ describe('usePromptActions submit / queue drain semantics', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('resolves pre-submit hooks for text submits and passes metadata to prompt.submit', async () => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'hooks.pre_submit.resolve') {
+        return { action: 'submit_original', metadata: { original_hash: 'abc', selected_variant: 'original' } } as never
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    render(<Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />)
+
+    expect(await handle!.submitText('rough prompt')).toBe(true)
+    expect(requestGateway).toHaveBeenCalledWith('hooks.pre_submit.resolve', {
+      surface: 'desktop',
+      text: 'rough prompt',
+      has_attachments: false
+    })
+    expect(requestGateway).toHaveBeenCalledWith('prompt.submit', {
+      session_id: RUNTIME_SESSION_ID,
+      text: 'rough prompt',
+      pre_submit: { original_hash: 'abc', selected_variant: 'original' }
+    })
+  })
+
+  it('fails open to the original text when pre-submit resolution throws', async () => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'hooks.pre_submit.resolve') {
+        throw new Error('resolver unavailable')
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    render(<Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />)
+
+    expect(await handle!.submitText('rough prompt')).toBe(true)
+    expect(requestGateway).toHaveBeenCalledWith('prompt.submit', {
+      session_id: RUNTIME_SESSION_ID,
+      text: 'rough prompt'
+    })
+  })
+
+  it('submits a trusted pre-submit rewrite with selected metadata', async () => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'hooks.pre_submit.resolve') {
+        return {
+          action: 'submit_rewrite',
+          enhancedText: 'clean prompt',
+          metadata: { original_hash: 'abc', selected_variant: 'pending' }
+        } as never
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    render(<Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />)
+
+    expect(await handle!.submitText('rough prompt')).toBe(true)
+    expect(requestGateway).toHaveBeenCalledWith('prompt.submit', {
+      session_id: RUNTIME_SESSION_ID,
+      text: 'clean prompt',
+      pre_submit: { original_hash: 'abc', selected_variant: 'enhanced' }
+    })
+  })
+
+  it('submits the selected pre-submit variant with selected metadata', async () => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'hooks.pre_submit.resolve') {
+        return {
+          action: 'preview',
+          enhancedText: 'standard prompt',
+          variants: [
+            { id: 'standard', label: 'Standard enhancement', text: 'standard prompt' },
+            { id: 'technical_gaps', label: 'Technical details + gaps', text: 'technical prompt' }
+          ],
+          metadata: { original_hash: 'abc', selected_variant: 'pending' }
+        } as never
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    render(<Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />)
+
+    const submitted = handle!.submitText('rough prompt')
+    await waitFor(() => expect($preSubmitReview.get()?.variants?.length).toBe(2))
+    resolvePreSubmitReview($preSubmitReview.get()!.requestId, 'variant:technical_gaps')
+
+    expect(await submitted).toBe(true)
+    expect(requestGateway).toHaveBeenCalledWith('prompt.submit', {
+      session_id: RUNTIME_SESSION_ID,
+      text: 'technical prompt',
+      pre_submit: { original_hash: 'abc', selected_variant: 'technical_gaps' }
+    })
   })
 
   it('clears a leftover interrupted flag on a fresh submit (so the new turn streams)', async () => {
@@ -888,10 +994,16 @@ describe('usePromptActions sleep/wake session recovery', () => {
     const ok = await handle!.submitText('message after wake')
 
     expect(ok).toBe(true)
-    // First submit (stale id) → session.resume (stored id) → retry submit (fresh id).
-    expect(calls.map(c => c.method)).toEqual(['prompt.submit', 'session.resume', 'prompt.submit'])
-    expect(calls[1]?.params).toEqual({ session_id: STORED_SESSION_ID })
-    expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, text: 'message after wake' })
+    // Resolve pre-submit → first submit (stale id) → session.resume (stored id) → retry submit (fresh id).
+    expect(calls.map(c => c.method)).toEqual([
+      'hooks.pre_submit.resolve',
+      'prompt.submit',
+      'session.resume',
+      'prompt.submit'
+    ])
+    expect(calls[0]?.params).toEqual({ surface: 'desktop', text: 'message after wake', has_attachments: false })
+    expect(calls[2]?.params).toEqual({ session_id: STORED_SESSION_ID })
+    expect(calls[3]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, text: 'message after wake' })
   })
 
   it('resumes the stored session and retries once when session.interrupt reports "session not found"', async () => {
