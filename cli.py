@@ -11240,17 +11240,33 @@ class HermesCLI(CLIAgentSetupMixin, CLICommandsMixin):
                 f"tts_{time.strftime('%Y%m%d_%H%M%S')}.mp3",
             )
 
-            text_to_speech_tool(text=tts_text, output_path=mp3_path)
+            result_raw = text_to_speech_tool(text=tts_text, output_path=mp3_path)
+            playback_path = mp3_path
+            try:
+                result = json.loads(result_raw) if isinstance(result_raw, str) else {}
+                returned_path = result.get("file_path") if isinstance(result, dict) else None
+                if isinstance(returned_path, str) and returned_path:
+                    playback_path = returned_path
+            except Exception:
+                pass
 
-            # Play the MP3 directly (the TTS tool returns OGG path but MP3 still exists)
-            if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 0:
-                play_audio_file(mp3_path)
+            # Built-in providers usually keep the requested MP3 path. Command
+            # providers may rewrite the suffix to their configured output
+            # format and/or return an Opus path when voice_compatible=true.
+            # Play the actual path the tool reports, not the requested .mp3.
+            if os.path.isfile(playback_path) and os.path.getsize(playback_path) > 0:
+                play_audio_file(playback_path)
                 # Clean up
                 try:
-                    os.unlink(mp3_path)
-                    ogg_path = mp3_path.rsplit(".", 1)[0] + ".ogg"
-                    if os.path.isfile(ogg_path):
-                        os.unlink(ogg_path)
+                    cleanup_paths = {
+                        mp3_path,
+                        mp3_path.rsplit(".", 1)[0] + ".wav",
+                        mp3_path.rsplit(".", 1)[0] + ".ogg",
+                        playback_path,
+                    }
+                    for path in cleanup_paths:
+                        if os.path.isfile(path):
+                            os.unlink(path)
                 except OSError:
                     pass
         except Exception as e:

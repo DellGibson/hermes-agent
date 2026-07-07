@@ -36,7 +36,6 @@ describe('desktop slash command curation', () => {
     expect(isDesktopSlashSuggestion('/approve')).toBe(false)
     expect(isDesktopSlashSuggestion('/model')).toBe(false)
     expect(isDesktopSlashSuggestion('/skills')).toBe(false)
-    expect(isDesktopSlashSuggestion('/voice')).toBe(false)
     expect(isDesktopSlashSuggestion('/curator')).toBe(false)
   })
 
@@ -60,6 +59,14 @@ describe('desktop slash command curation', () => {
     expect(resolveDesktopCommand('/pets')?.surface).toEqual({ kind: 'unavailable', reason: 'settings' })
     expect(isDesktopSlashSuggestion('/pets')).toBe(false)
     expect(isDesktopSlashCommand('/pets')).toBe(false)
+  })
+
+  it('treats /voice as a desktop composer voice command', () => {
+    expect(isDesktopSlashCommand('/voice')).toBe(true)
+    expect(isDesktopSlashSuggestion('/voice')).toBe(true)
+    expect(desktopSlashUnavailableMessage('/voice')).toBeNull()
+    expect(resolveDesktopCommand('/voice')?.surface).toEqual({ kind: 'action', action: 'voice' })
+    expect(resolveDesktopCommand('/voice')?.args).toBe(true)
   })
 
   it('treats /browser as an executable action command (local-gateway connect)', () => {

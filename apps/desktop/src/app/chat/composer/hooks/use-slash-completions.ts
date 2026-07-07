@@ -195,8 +195,24 @@ export function useSlashCompletions(options: {
           : [...decorated].sort((a, b) => groupOrder.indexOf(a.group) - groupOrder.indexOf(b.group))
 
         return { items, query }
-      } catch {
-        return { items: [], query }
+      } catch (err) {
+        // A gateway RPC failure used to render as an empty palette —
+        // indistinguishable from "no commands". Surface one informational row
+        // instead (picking it inserts /help, which reports the same failure
+        // inline), and keep the underlying error observable in devtools.
+        console.error('slash completions unavailable:', err)
+
+        return {
+          items: [
+            {
+              text: '/help',
+              display: 'Slash commands unavailable (gateway error)',
+              meta: err instanceof Error ? err.message : String(err),
+              group: 'Commands'
+            }
+          ],
+          query
+        }
       }
     },
     [gateway, skinThemes, activeSkin]

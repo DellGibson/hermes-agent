@@ -42,6 +42,17 @@ interface SubmitDetail {
   text: string
 }
 
+type VoiceAction = 'end' | 'start' | 'toggle'
+
+interface VoiceToggleDetail {
+  action: VoiceAction
+  at: number
+  /** Set by a subscriber that actually acted on the request (composer mounted
+   *  and not disabled), so dispatchers can report failure instead of assuming
+   *  success. */
+  handled?: boolean
+}
+
 let activeTarget: ComposerTarget = 'main'
 
 const resolve = (target: ComposerTarget | 'active') => (target === 'active' ? activeTarget : target)
@@ -129,12 +140,40 @@ export const requestComposerSubmit = (
 export const onComposerSubmitRequest = (handler: (detail: SubmitDetail) => void) =>
   subscribe<SubmitDetail>(SUBMIT_EVENT, handler)
 
-/** Toggle the active composer's voice conversation — the `composer.voice`
- *  hotkey (Ctrl+B) reaching into the composer that owns the voice state. */
-export const requestVoiceToggle = () => dispatch<{ at: number }>(VOICE_TOGGLE_EVENT, { at: Date.now() })
+/** Control the active composer's voice conversation — the `composer.voice`
+ *  hotkey (Ctrl+B) and `/voice` slash command reaching into the composer that
+ *  owns the voice state. Resolves true iff a mounted, non-disabled composer
+ *  acted on the request, so `/voice on` can report failure honestly. */
+const requestVoice = (action: VoiceAction) =>
+  new Promise<boolean>(resolve => {
+    if (typeof window === 'undefined') {
+      resolve(false)
 
-export const onComposerVoiceToggleRequest = (handler: () => void) =>
-  subscribe<{ at: number }>(VOICE_TOGGLE_EVENT, () => handler())
+      return
+    }
+
+    const detail: VoiceToggleDetail = { action, at: Date.now() }
+
+    window.setTimeout(() => {
+      // dispatchEvent runs listeners synchronously, so `handled` is settled
+      // (by the subscribe wrapper below) before we resolve.
+      window.dispatchEvent(new CustomEvent<VoiceToggleDetail>(VOICE_TOGGLE_EVENT, { detail }))
+      resolve(detail.handled === true)
+    }, 0)
+  })
+
+export const requestVoiceToggle = () => requestVoice('toggle')
+
+export const requestVoiceStart = () => requestVoice('start')
+
+export const requestVoiceEnd = () => requestVoice('end')
+
+export const onComposerVoiceToggleRequest = (handler: (action: VoiceAction) => boolean) =>
+  subscribe<VoiceToggleDetail>(VOICE_TOGGLE_EVENT, detail => {
+    if (handler(detail.action ?? 'toggle')) {
+      detail.handled = true
+    }
+  })
 
 /**
  * Focus a composer input across React commit + browser focus restore.

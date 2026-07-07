@@ -3,16 +3,20 @@ import type { MutableRefObject } from 'react'
 import { useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { onComposerVoiceToggleRequest } from '@/app/chat/composer/focus'
 import { textPart } from '@/lib/chat-messages'
 import { $composerAttachments, type ComposerAttachment } from '@/store/composer'
 import { $busy, $connection, $messages, $sessions, setSessions } from '@/store/session'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
 import type { SessionInfo } from '@/types/hermes'
 
 import { uploadComposerAttachment, usePromptActions } from '.'
 
 vi.mock('@/hermes', () => ({
+  getHermesConfigRecord: vi.fn(async () => ({})),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
+  saveHermesConfig: vi.fn(async () => undefined),
   setApiRequestProfile: vi.fn(),
   transcribeAudio: vi.fn()
 }))
@@ -1197,6 +1201,113 @@ describe('usePromptActions eager attachment upload (drop-time)', () => {
 
     await Promise.resolve()
     expect(requestGateway).not.toHaveBeenCalledWith('file.attach', expect.anything())
+  })
+})
+
+describe('usePromptActions /voice (desktop-native composer voice)', () => {
+  const renderedText = (states: Record<string, unknown>[]) =>
+    states
+      .flatMap(state => {
+        const messages = Array.isArray(state.messages)
+          ? (state.messages as Array<{ parts?: Array<{ text?: string }> }>)
+          : []
+
+        return messages.flatMap(message => (message.parts ?? []).map(part => part.text ?? ''))
+      })
+      .join('\n')
+
+  const mountVoiceHarness = (states: Record<string, unknown>[], requestGateway = vi.fn(async () => ({}) as never)) => {
+    let handle: HarnessHandle | null = null
+    render(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={s => states.push(s)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    return { handle: handle!, requestGateway }
+  }
+
+  afterEach(() => {
+    cleanup()
+    $autoSpeakReplies.set(false)
+    vi.restoreAllMocks()
+  })
+
+  it('/voice on reports failure when no composer voice handler is mounted', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle, requestGateway } = mountVoiceHarness(states)
+
+    await handle.submitText('/voice on')
+
+    expect(renderedText(states)).toContain('no active composer could start voice')
+    expect(renderedText(states)).not.toContain('voice conversation enabled')
+    // Desktop-native: never routed to the slash worker.
+    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
+    expect(requestGateway).not.toHaveBeenCalledWith('command.dispatch', expect.anything())
+  })
+
+  it('/voice on succeeds when a composer handler acknowledges the start request', async () => {
+    const actions: string[] = []
+
+    const unsubscribe = onComposerVoiceToggleRequest(action => {
+      actions.push(action)
+
+      return true
+    })
+
+    try {
+      const states: Record<string, unknown>[] = []
+      const { handle } = mountVoiceHarness(states)
+
+      await handle.submitText('/voice on')
+
+      expect(actions).toEqual(['start'])
+      expect(renderedText(states)).toContain('Desktop voice conversation enabled')
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('/voice off reports not-running when no handler acknowledges, disabled when one does', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle } = mountVoiceHarness(states)
+
+    await handle.submitText('/voice off')
+    expect(renderedText(states)).toContain('Desktop voice was not running')
+
+    const unsubscribe = onComposerVoiceToggleRequest(() => true)
+
+    try {
+      await handle.submitText('/voice off')
+      expect(renderedText(states)).toContain('Desktop voice conversation disabled.')
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('/voice tts toggles the auto-speak preference', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle } = mountVoiceHarness(states)
+
+    expect($autoSpeakReplies.get()).toBe(false)
+    await handle.submitText('/voice tts')
+
+    expect($autoSpeakReplies.get()).toBe(true)
+    expect(renderedText(states)).toContain('auto-speak replies enabled')
+  })
+
+  it('bare /voice and /voice status render status; unknown args render usage', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle } = mountVoiceHarness(states)
+
+    await handle.submitText('/voice')
+    expect(renderedText(states)).toContain('Desktop Voice Status')
+
+    await handle.submitText('/voice blah')
+    expect(renderedText(states)).toContain('usage: /voice [on|off|tts|status]')
   })
 })
 
