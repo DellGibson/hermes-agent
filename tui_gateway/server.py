@@ -6441,6 +6441,63 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, usage)
 
 
+@method("hooks.pre_submit.resolve")
+def _(rid, params: dict) -> dict:
+    """Resolve conservative pre-submit plugin decisions for Desktop.
+
+    Fail-open by design: disabled config, plugin failures, or missing hooks all
+    return a submit-original decision rather than blocking the user's prompt.
+    """
+    try:
+        from agent.pre_submit_hooks import merge_pre_submit_results, timed_call
+        from hermes_cli.config import cfg_get, load_config
+        from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+        cfg = load_config()
+        enabled = bool(cfg_get(cfg, "hooks", "pre_submit", "enabled", default=False))
+        surface = str(params.get("surface") or "desktop")
+        surface_enabled = bool(
+            cfg_get(cfg, "hooks", "pre_submit", "surfaces", surface, default=(surface == "desktop"))
+        )
+        text = str(params.get("text") or "")
+        if not enabled or not surface_enabled or not text:
+            return _ok(rid, merge_pre_submit_results([], original_text=text))
+
+        discover_plugins()
+        manager = get_plugin_manager()
+        callbacks = list(manager._hooks.get("pre_submit", []))  # plugin surface has no public iterator yet
+        hook_results: list[dict] = []
+        for callback in callbacks:
+            try:
+                hook_results.append(
+                    timed_call(
+                        callback,
+                        text=text,
+                        surface=surface,
+                        has_attachments=bool(params.get("has_attachments")),
+                        is_approval_context=bool(params.get("is_approval_context")),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - fail-open boundary
+                hook_results.append(
+                    {
+                        "hook": getattr(callback, "__name__", "unknown"),
+                        "action": "no_change",
+                        "metadata": {"error": str(exc)[:180]},
+                    }
+                )
+
+        return _ok(rid, merge_pre_submit_results(hook_results, original_text=text))
+    except Exception as exc:  # noqa: BLE001 - never break prompt submission
+        logger.debug("hooks.pre_submit.resolve failed: %s", exc)
+        try:
+            from agent.pre_submit_hooks import merge_pre_submit_results
+
+            return _ok(rid, merge_pre_submit_results([], original_text=str(params.get("text") or "")))
+        except Exception:
+            return _ok(rid, {"action": "submit_original", "metadata": {}})
+
+
 @method("session.context_breakdown")
 def _(rid, params: dict) -> dict:
     session, err = _sess_nowait(params, rid)

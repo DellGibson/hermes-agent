@@ -135,6 +135,10 @@ _install_plugin_debug_handler()
 VALID_HOOKS: Set[str] = {
     "pre_tool_call",
     "post_tool_call",
+    # User-prompt pre-submit hook. Fired before a composer draft is submitted so
+    # plugins can fail-open, block, or present review variants without silently
+    # mutating user intent.
+    "pre_submit",
     "transform_terminal_output",
     "transform_tool_result",
     # Transform LLM output before it's returned to the user.

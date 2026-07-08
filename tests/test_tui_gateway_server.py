@@ -17,6 +17,49 @@ from hermes_cli.browser_connect import ChromeDebugLaunch
 from tui_gateway import server
 
 
+def test_pre_submit_resolve_disabled_by_default(monkeypatch):
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"hooks": {"pre_submit": {"enabled": False}}})
+
+    result = server._methods["hooks.pre_submit.resolve"](
+        "r1",
+        {"surface": "desktop", "text": "review this prompt", "has_attachments": False},
+    )
+
+    assert result["result"]["action"] == "submit_original"
+
+
+def test_pre_submit_resolve_uses_plugin_hook(monkeypatch):
+    class Manager:
+        _hooks = {
+            "pre_submit": [
+                lambda **_: {
+                    "hook": "prompt_assist",
+                    "action": "preview",
+                    "text": "Review the current issue and return evidence-backed next steps.",
+                    "variants": [
+                        {
+                            "id": "technical",
+                            "label": "Technical review",
+                            "text": "Review the current issue and return evidence-backed next steps.",
+                        }
+                    ],
+                }
+            ]
+        }
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"hooks": {"pre_submit": {"enabled": True}}})
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: Manager())
+
+    result = server._methods["hooks.pre_submit.resolve"](
+        "r2",
+        {"surface": "desktop", "text": "review this prompt", "has_attachments": False},
+    )
+
+    assert result["result"]["action"] == "preview"
+    assert result["result"]["variants"][0]["id"] == "technical"
+
+
 def test_session_create_rejects_at_active_session_limit(monkeypatch, tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir()

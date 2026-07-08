@@ -13,6 +13,7 @@ import {
 } from '@/store/composer'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
+import { requestPreSubmitReview } from '@/store/pre-submit-review'
 import { setAwaitingResponse, setBusy, setMessages } from '@/store/session'
 
 import type { ClientSessionState } from '../../../types'
@@ -64,7 +65,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
   return useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
-      const visibleText = rawText.trim()
+      let visibleText = rawText.trim()
       const usingComposerAttachments = !options?.attachments
 
       // Drop undefined/null holes a session switch or draft restore can leave in
@@ -245,7 +246,49 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // (Images keep their inline base64 preview — see optimisticAttachmentRef.)
         attachmentRefs = syncedAttachments.map(optimisticAttachmentRef).filter((r): r is string => Boolean(r))
         rewriteOptimistic(sessionId)
-        const text = buildContextText(syncedAttachments)
+        let text = buildContextText(syncedAttachments)
+
+        if (text) {
+          try {
+            const preSubmit = await requestGateway<{
+              action?: string
+              enhancedText?: string
+              message?: string
+              metadata?: Record<string, unknown>
+              variants?: Array<{ id: string; label: string; text: string }>
+            }>('hooks.pre_submit.resolve', {
+              surface: 'desktop',
+              text,
+              has_attachments: syncedAttachments.length > 0
+            })
+
+            if (preSubmit?.action === 'submit_rewrite' && preSubmit.enhancedText) {
+              text = preSubmit.enhancedText
+              visibleText = text
+              rewriteOptimistic(sessionId)
+            } else if (preSubmit?.action === 'preview' && preSubmit.enhancedText) {
+              const selected = await requestPreSubmitReview({
+                enhancedText: preSubmit.enhancedText,
+                message: preSubmit.message,
+                metadata: preSubmit.metadata,
+                originalText: text,
+                variants: preSubmit.variants
+              })
+
+              if (selected?.text) {
+                text = selected.text
+                visibleText = text
+                rewriteOptimistic(sessionId)
+              }
+            } else if (preSubmit?.action === 'block') {
+              throw new Error(preSubmit.message || 'Prompt blocked by pre-submit hook')
+            }
+          } catch (err) {
+            // Prompt Assist must fail open: if the resolver or review UI cannot
+            // complete, send the original prompt rather than blocking the user.
+            console.warn('Prompt Assist failed open', err)
+          }
+        }
 
         // On sleep/wake the gateway's in-memory session may have been cleared
         // while the desktop app still holds the old session ID. Detect this,
