@@ -109,20 +109,38 @@ export function useComposerVoice({
   // The `composer.voice` hotkey (Ctrl+B) toggles the conversation. Starting
   // with STT unconfigured lets the conversation surface its own "configure
   // speech-to-text" notice rather than silently no-opping.
-  const toggleVoiceConversation = useCallback(() => {
-    if (disabled) {
-      return
-    }
+  const setVoiceConversation = useCallback(
+    (action: 'end' | 'start' | 'toggle'): boolean => {
+      if (disabled) {
+        return false
+      }
 
-    if (voiceConversationActive) {
-      setVoiceConversationActive(false)
-      void conversation.end()
-    } else {
-      setVoiceConversationActive(true)
-    }
-  }, [conversation, disabled, voiceConversationActive])
+      if (action === 'start') {
+        setVoiceConversationActive(true)
 
-  useEffect(() => onComposerVoiceToggleRequest(toggleVoiceConversation), [toggleVoiceConversation])
+        return true
+      }
+
+      if (action === 'end') {
+        setVoiceConversationActive(false)
+        void conversation.end()
+
+        return true
+      }
+
+      if (voiceConversationActive) {
+        setVoiceConversationActive(false)
+        void conversation.end()
+      } else {
+        setVoiceConversationActive(true)
+      }
+
+      return true
+    },
+    [conversation, disabled, voiceConversationActive]
+  )
+
+  useEffect(() => onComposerVoiceToggleRequest(setVoiceConversation), [setVoiceConversation])
 
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).

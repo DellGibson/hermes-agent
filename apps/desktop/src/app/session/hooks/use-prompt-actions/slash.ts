@@ -14,6 +14,7 @@ import {
 } from '@/lib/desktop-slash-commands'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
+import { requestVoiceEnd, requestVoiceStart } from '@/app/chat/composer/focus'
 import { type ComposerAttachment, setComposerDraft } from '@/store/composer'
 import { notify, notifyError } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
@@ -28,6 +29,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 
 import type { BrowserManageResponse, SessionTitleResponse, SlashExecResponse } from '../../../types'
 
@@ -437,6 +439,68 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           await runExec(ctx)
+        },
+        // /voice is desktop-native: it controls the composer voice loop and
+        // auto-speak preference, not the terminal TUI runtime env var.
+        voice: async ctx => {
+          const normalized = ctx.arg.trim().toLowerCase()
+          const resolved = await withSlashOutput(ctx)
+
+          if (!resolved) {
+            return
+          }
+
+          const { render } = resolved
+
+          if (normalized && normalized !== 'on' && normalized !== 'off' && normalized !== 'tts' && normalized !== 'status') {
+            render('usage: /voice [on|off|tts|status]')
+
+            return
+          }
+
+          const action = normalized || 'status'
+
+          if (action === 'on') {
+            const handled = await requestVoiceStart()
+
+            render(
+              handled
+                ? 'Desktop voice conversation enabled. Use Ctrl+B or the mic controls to record.'
+                : 'error: no active composer could start voice — open a chat with an enabled composer and try again.'
+            )
+
+            return
+          }
+
+          if (action === 'off') {
+            const handled = await requestVoiceEnd()
+
+            render(
+              handled
+                ? 'Desktop voice conversation disabled.'
+                : 'Desktop voice was not running (no active composer responded).'
+            )
+
+            return
+          }
+
+          if (action === 'tts') {
+            const next = !$autoSpeakReplies.get()
+            try {
+              await setAutoSpeakReplies(next)
+              render(`Desktop auto-speak replies ${next ? 'enabled' : 'disabled'}.`)
+            } catch (err) {
+              render(`error: ${err instanceof Error ? err.message : String(err)}`)
+            }
+
+            return
+          }
+
+          render(
+            `Desktop Voice Status\n  Conversation: controlled by Ctrl+B / mic button / /voice on|off\n  Auto-speak replies: ${
+              $autoSpeakReplies.get() ? 'ON' : 'OFF'
+            }\n  TTS provider: configured by Hermes TTS settings`
+          )
         },
         // /browser connect|disconnect|status manages the live CDP connection on
         // the gateway host, mirroring the TUI's browser.manage RPC. It mutates

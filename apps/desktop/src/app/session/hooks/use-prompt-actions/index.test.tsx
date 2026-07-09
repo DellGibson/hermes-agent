@@ -3,16 +3,20 @@ import type { MutableRefObject } from 'react'
 import { useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { onComposerVoiceToggleRequest } from '@/app/chat/composer/focus'
 import { textPart } from '@/lib/chat-messages'
 import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
 import { $busy, $connection, $messages, $sessions, setSessions } from '@/store/session'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
 import type { SessionInfo } from '@/types/hermes'
 
 import { uploadComposerAttachment, usePromptActions } from '.'
 
 vi.mock('@/hermes', () => ({
+  getHermesConfigRecord: vi.fn(async () => ({})),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
+  saveHermesConfig: vi.fn(async () => undefined),
   setApiRequestProfile: vi.fn(),
   transcribeAudio: vi.fn()
 }))
@@ -252,12 +256,17 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
 
     await handle!.submitText('/goal write the implementation plan')
 
-    expect(calls.map(c => c.method)).toEqual(['slash.exec', 'prompt.submit'])
+    expect(calls.map(c => c.method)).toEqual(['slash.exec', 'hooks.pre_submit.resolve', 'prompt.submit'])
     expect(calls[0]?.params).toEqual({
       command: 'goal write the implementation plan',
       session_id: RUNTIME_SESSION_ID
     })
     expect(calls[1]?.params).toEqual({
+      has_attachments: false,
+      surface: 'desktop',
+      text: 'write the implementation plan'
+    })
+    expect(calls[2]?.params).toEqual({
       session_id: RUNTIME_SESSION_ID,
       text: 'write the implementation plan'
     })
@@ -304,10 +313,15 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
 
     // The newline lives in the arg — the command still reaches the gateway
     // whole, exactly as the CLI and Telegram handle it.
-    expect(calls.map(c => c.method)).toEqual(['slash.exec', 'prompt.submit'])
+    expect(calls.map(c => c.method)).toEqual(['slash.exec', 'hooks.pre_submit.resolve', 'prompt.submit'])
     expect(calls[0]?.params).toEqual({
       command: 'goal Write a Python script\nthat prints Hello World',
       session_id: RUNTIME_SESSION_ID
+    })
+    expect(calls[1]?.params).toEqual({
+      has_attachments: false,
+      surface: 'desktop',
+      text: 'Write a Python script\nthat prints Hello World'
     })
 
     const renderedText = states
@@ -876,7 +890,7 @@ describe('usePromptActions file attachment sync', () => {
     const ok = await handle!.submitText('convert this to epub', { attachments: [fileAttachment()] })
 
     expect(ok).toBe(true)
-    expect(calls.map(c => c.method)).toEqual(['file.attach', 'prompt.submit'])
+    expect(calls.map(c => c.method)).toEqual(['file.attach', 'hooks.pre_submit.resolve', 'prompt.submit'])
     expect(calls[0]?.params).toMatchObject({
       session_id: RUNTIME_SESSION_ID,
       path: '/Users/alice/Downloads/report.txt',
@@ -884,6 +898,11 @@ describe('usePromptActions file attachment sync', () => {
       data_url: 'data:text/plain;base64,aGVsbG8='
     })
     expect(calls[1]?.params).toEqual({
+      has_attachments: true,
+      surface: 'desktop',
+      text: '@file:.hermes/desktop-attachments/report.txt\n\nconvert this to epub'
+    })
+    expect(calls[2]?.params).toEqual({
       session_id: RUNTIME_SESSION_ID,
       text: '@file:.hermes/desktop-attachments/report.txt\n\nconvert this to epub'
     })
@@ -931,9 +950,10 @@ describe('usePromptActions file attachment sync', () => {
 
     expect(ok).toBe(true)
     // No path → no file.attach, no byte read: the ref passes through unchanged.
-    expect(calls.map(c => c.method)).toEqual(['prompt.submit'])
+    expect(calls.map(c => c.method)).toEqual(['hooks.pre_submit.resolve', 'prompt.submit'])
     expect(readFileDataUrl).not.toHaveBeenCalled()
     expect(calls[0]?.params?.text).toContain('@file:`/Users/mahmoud/Downloads/DEVIS_signed.pdf`')
+    expect(calls[1]?.params?.text).toContain('@file:`/Users/mahmoud/Downloads/DEVIS_signed.pdf`')
   })
 
   it('passes the path directly via file.attach in local mode (no byte upload)', async () => {
@@ -963,6 +983,10 @@ describe('usePromptActions file attachment sync', () => {
     // Local mode sends no data_url — the gateway shares this disk.
     expect(calls[0]?.params).not.toHaveProperty('data_url')
     expect(calls[1]).toEqual({
+      method: 'hooks.pre_submit.resolve',
+      params: { has_attachments: true, surface: 'desktop', text: '@file:data/report.txt\n\nsummarize' }
+    })
+    expect(calls[2]).toEqual({
       method: 'prompt.submit',
       params: { session_id: RUNTIME_SESSION_ID, text: '@file:data/report.txt\n\nsummarize' }
     })
@@ -1083,9 +1107,9 @@ describe('usePromptActions sleep/wake session recovery', () => {
 
     expect(ok).toBe(true)
     // First submit (stale id) → session.resume (stored id) → retry submit (fresh id).
-    expect(calls.map(c => c.method)).toEqual(['prompt.submit', 'session.resume', 'prompt.submit'])
-    expect(calls[1]?.params).toEqual({ session_id: STORED_SESSION_ID, source: 'desktop' })
-    expect(calls[2]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, text: 'message after wake' })
+    expect(calls.map(c => c.method)).toEqual(['hooks.pre_submit.resolve', 'prompt.submit', 'session.resume', 'prompt.submit'])
+    expect(calls[2]?.params).toEqual({ session_id: STORED_SESSION_ID, source: 'desktop' })
+    expect(calls[3]?.params).toEqual({ session_id: RECOVERED_SESSION_ID, text: 'message after wake' })
   })
 
   it('resumes the stored session and retries once when session.interrupt reports "session not found"', async () => {
@@ -1289,6 +1313,113 @@ describe('usePromptActions eager attachment upload (drop-time)', () => {
 
     await Promise.resolve()
     expect(requestGateway).not.toHaveBeenCalledWith('file.attach', expect.anything())
+  })
+})
+
+describe('usePromptActions /voice (desktop-native composer voice)', () => {
+  const renderedText = (states: Record<string, unknown>[]) =>
+    states
+      .flatMap(state => {
+        const messages = Array.isArray(state.messages)
+          ? (state.messages as Array<{ parts?: Array<{ text?: string }> }>)
+          : []
+
+        return messages.flatMap(message => (message.parts ?? []).map(part => part.text ?? ''))
+      })
+      .join('\n')
+
+  const mountVoiceHarness = (states: Record<string, unknown>[], requestGateway = vi.fn(async () => ({}) as never)) => {
+    let handle: HarnessHandle | null = null
+    render(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={s => states.push(s)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    return { handle: handle!, requestGateway }
+  }
+
+  afterEach(() => {
+    cleanup()
+    $autoSpeakReplies.set(false)
+    vi.restoreAllMocks()
+  })
+
+  it('/voice on reports failure when no composer voice handler is mounted', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle, requestGateway } = mountVoiceHarness(states)
+
+    await handle.submitText('/voice on')
+
+    expect(renderedText(states)).toContain('no active composer could start voice')
+    expect(renderedText(states)).not.toContain('voice conversation enabled')
+    // Desktop-native: never routed to the slash worker.
+    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
+    expect(requestGateway).not.toHaveBeenCalledWith('command.dispatch', expect.anything())
+  })
+
+  it('/voice on succeeds when a composer handler acknowledges the start request', async () => {
+    const actions: string[] = []
+
+    const unsubscribe = onComposerVoiceToggleRequest(action => {
+      actions.push(action)
+
+      return true
+    })
+
+    try {
+      const states: Record<string, unknown>[] = []
+      const { handle } = mountVoiceHarness(states)
+
+      await handle.submitText('/voice on')
+
+      expect(actions).toEqual(['start'])
+      expect(renderedText(states)).toContain('Desktop voice conversation enabled')
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('/voice off reports not-running when no handler acknowledges, disabled when one does', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle } = mountVoiceHarness(states)
+
+    await handle.submitText('/voice off')
+    expect(renderedText(states)).toContain('Desktop voice was not running')
+
+    const unsubscribe = onComposerVoiceToggleRequest(() => true)
+
+    try {
+      await handle.submitText('/voice off')
+      expect(renderedText(states)).toContain('Desktop voice conversation disabled.')
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('/voice tts toggles the auto-speak preference', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle } = mountVoiceHarness(states)
+
+    expect($autoSpeakReplies.get()).toBe(false)
+    await handle.submitText('/voice tts')
+
+    expect($autoSpeakReplies.get()).toBe(true)
+    expect(renderedText(states)).toContain('auto-speak replies enabled')
+  })
+
+  it('bare /voice and /voice status render status; unknown args render usage', async () => {
+    const states: Record<string, unknown>[] = []
+    const { handle } = mountVoiceHarness(states)
+
+    await handle.submitText('/voice')
+    expect(renderedText(states)).toContain('Desktop Voice Status')
+
+    await handle.submitText('/voice blah')
+    expect(renderedText(states)).toContain('usage: /voice [on|off|tts|status]')
   })
 })
 

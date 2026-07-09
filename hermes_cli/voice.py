@@ -25,6 +25,7 @@ import logging
 import os
 import sys
 import threading
+import json
 from typing import Any, Callable, Optional
 
 # Modifier aliases mirrored from the TUI parser (``ui-tui/src/lib/platform.ts``)
@@ -796,9 +797,11 @@ def speak_text(text: str) -> None:
         if not tts_text:
             return
 
-        # MP3 output path, pre-chosen so we can play the MP3 directly even
-        # when text_to_speech_tool auto-converts to OGG for messaging
-        # platforms.  afplay's OGG support is flaky, MP3 always works.
+        # MP3 output path, pre-chosen so built-in providers can write a
+        # directly playable file.  Command providers may rewrite the suffix
+        # to their configured format (for example .wav) and may then convert
+        # to .ogg when voice_compatible=true.  Always honor the returned
+        # file_path instead of assuming the requested .mp3 still exists.
         os.makedirs(os.path.join(tempfile.gettempdir(), "hermes_voice"), exist_ok=True)
         mp3_path = os.path.join(
             tempfile.gettempdir(),
@@ -807,20 +810,33 @@ def speak_text(text: str) -> None:
         )
 
         _debug(f"speak_text: synthesizing {len(tts_text)} chars -> {mp3_path}")
-        text_to_speech_tool(text=tts_text, output_path=mp3_path)
+        result_raw = text_to_speech_tool(text=tts_text, output_path=mp3_path)
+        playback_path = mp3_path
+        try:
+            result = json.loads(result_raw) if isinstance(result_raw, str) else {}
+            returned_path = result.get("file_path") if isinstance(result, dict) else None
+            if isinstance(returned_path, str) and returned_path:
+                playback_path = returned_path
+        except Exception as e:
+            _debug(f"speak_text: could not parse TTS result JSON: {e}")
 
-        if os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 0:
-            _debug(f"speak_text: playing {mp3_path} ({os.path.getsize(mp3_path)} bytes)")
-            play_audio_file(mp3_path)
+        if os.path.isfile(playback_path) and os.path.getsize(playback_path) > 0:
+            _debug(f"speak_text: playing {playback_path} ({os.path.getsize(playback_path)} bytes)")
+            play_audio_file(playback_path)
             try:
-                os.unlink(mp3_path)
-                ogg_path = mp3_path.rsplit(".", 1)[0] + ".ogg"
-                if os.path.isfile(ogg_path):
-                    os.unlink(ogg_path)
+                cleanup_paths = {
+                    mp3_path,
+                    mp3_path.rsplit(".", 1)[0] + ".wav",
+                    mp3_path.rsplit(".", 1)[0] + ".ogg",
+                    playback_path,
+                }
+                for path in cleanup_paths:
+                    if os.path.isfile(path):
+                        os.unlink(path)
             except OSError:
                 pass
         else:
-            _debug(f"speak_text: TTS tool produced no audio at {mp3_path}")
+            _debug(f"speak_text: TTS tool produced no playable audio at {playback_path}")
     except Exception as e:
         logger.warning("Voice TTS playback failed: %s", e)
         _debug(f"speak_text raised {type(e).__name__}: {e}")
