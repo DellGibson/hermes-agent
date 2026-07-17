@@ -2661,7 +2661,13 @@ export const zh: Translations = {
     sudoPlaceholder: 'sudo 密码',
     secretTitle: '需要密钥',
     secretDesc: 'Hermes 需要一个凭据才能继续。',
-    secretPlaceholder: '密钥值'
+    secretPlaceholder: '密钥值',
+    reviewTitle: '检查提示词',
+    reviewDescription: '选择要发送的改写，或原样发送原始提示词。',
+    reviewOriginal: '原始提示词',
+    reviewVariants: '改写',
+    reviewSendOriginal: '发送原始提示词',
+    reviewSendSelected: '发送所选改写'
   },
 
   desktop: {

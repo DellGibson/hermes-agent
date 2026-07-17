@@ -2444,7 +2444,13 @@ export const ja = defineLocale({
     sudoPlaceholder: 'sudo パスワード',
     secretTitle: 'シークレットが必要です',
     secretDesc: 'Hermes は続行するための認証情報が必要です。',
-    secretPlaceholder: 'シークレット値'
+    secretPlaceholder: 'シークレット値',
+    reviewTitle: 'プロンプトを確認',
+    reviewDescription: '送信する書き換えを選択するか、元のプロンプトを変更せずに送信します。',
+    reviewOriginal: '元のプロンプト',
+    reviewVariants: '書き換え',
+    reviewSendOriginal: '元のプロンプトを送信',
+    reviewSendSelected: '選択した書き換えを送信'
   },
 
   desktop: {

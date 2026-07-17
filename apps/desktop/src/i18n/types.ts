@@ -2100,6 +2100,12 @@ export interface Translations {
     secretTitle: string
     secretDesc: string
     secretPlaceholder: string
+    reviewTitle: string
+    reviewDescription: string
+    reviewOriginal: string
+    reviewVariants: string
+    reviewSendOriginal: string
+    reviewSendSelected: string
   }
 
   desktop: {

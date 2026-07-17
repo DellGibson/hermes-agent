@@ -2514,7 +2514,13 @@ export const en: Translations = {
     sudoPlaceholder: 'sudo password',
     secretTitle: 'Secret required',
     secretDesc: 'Hermes needs a credential to continue.',
-    secretPlaceholder: 'secret value'
+    secretPlaceholder: 'secret value',
+    reviewTitle: 'Review prompt',
+    reviewDescription: 'Choose a rewrite to send, or send your original prompt unchanged.',
+    reviewOriginal: 'Original prompt',
+    reviewVariants: 'Rewrites',
+    reviewSendOriginal: 'Send original',
+    reviewSendSelected: 'Send selected rewrite'
   },
 
   desktop: {
