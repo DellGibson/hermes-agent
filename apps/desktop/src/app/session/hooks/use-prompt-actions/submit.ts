@@ -1,4 +1,4 @@
-import { type MutableRefObject, useCallback } from 'react'
+import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import type { Translations } from '@/i18n'
@@ -14,6 +14,7 @@ import {
 } from '@/store/composer'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
+import { requestPreSubmitReview, type PreSubmitReviewVariant } from '@/store/pre-submit-review'
 import { setAwaitingResponse, setBusy, setMessages } from '@/store/session'
 
 import type { ClientSessionState } from '../../../types'
@@ -73,6 +74,55 @@ const MAIN_SUBMIT_SCOPE: NonNullable<SubmitPromptDeps['scope']> = {
   setMessages
 }
 
+const PRE_SUBMIT_RESOLVE_TIMEOUT_MS = 45_000
+const PRE_SUBMIT_MAX_VARIANTS = 8
+const PRE_SUBMIT_MAX_TEXT_CHARS = 100_000
+const PRE_SUBMIT_SAFE_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
+
+function reviewVariantsFromResponse(value: unknown): PreSubmitReviewVariant[] | null {
+  if (!value || typeof value !== 'object' || (value as { decision?: unknown }).decision !== 'review') {
+    return null
+  }
+
+  const rawVariants = (value as { variants?: unknown }).variants
+
+  if (!Array.isArray(rawVariants)) {
+    return null
+  }
+
+  const seenKinds = new Set<string>()
+  const variants: PreSubmitReviewVariant[] = []
+
+  for (const raw of rawVariants.slice(0, PRE_SUBMIT_MAX_VARIANTS)) {
+    if (!raw || typeof raw !== 'object') {
+      continue
+    }
+
+    const { kind, text, title } = raw as Record<string, unknown>
+
+    if (
+      typeof kind !== 'string' ||
+      typeof title !== 'string' ||
+      typeof text !== 'string' ||
+      !PRE_SUBMIT_SAFE_IDENTIFIER_RE.test(kind.trim()) ||
+      !title.trim() ||
+      !text.trim() ||
+      title.trim().length > 160 ||
+      text.length > PRE_SUBMIT_MAX_TEXT_CHARS ||
+      seenKinds.has(kind.trim())
+    ) {
+      continue
+    }
+
+    const normalizedKind = kind.trim()
+
+    seenKinds.add(normalizedKind)
+    variants.push({ kind: normalizedKind, text, title: title.trim() })
+  }
+
+  return variants.length ? variants : null
+}
+
 /** The prompt submit pipeline, extracted from usePromptActions. */
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
@@ -90,10 +140,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
     updateSessionState,
     scope = MAIN_SUBMIT_SCOPE
   } = deps
+  const preSubmitReviewPendingRef = useRef(false)
 
   return useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
-      const visibleText = sanitizeComposerInput(rawText).trim()
+      let visibleText = sanitizeComposerInput(rawText).trim()
       const usingComposerAttachments = !options?.attachments
 
       // Drop undefined/null holes a session switch or draft restore can leave in
@@ -138,6 +189,24 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const hasSendable = Boolean(visibleText || terminalContextBlocks || attachments.length || hasImage)
 
       if (!hasSendable || (!options?.fromQueue && busyRef.current)) {
+        return false
+      }
+
+      // Only the primary composer's explicit text-only dispatch enters review.
+      // Queue drains and attachment-bearing sends carry options too, while
+      // slash-produced/internal sends call this lower-level hook without an
+      // attachments snapshot. Tiles have their own scope and no active review
+      // overlay, so they remain unchanged.
+      const shouldResolvePreSubmit =
+        scope === MAIN_SUBMIT_SCOPE &&
+        options?.attachments !== undefined &&
+        !options.fromQueue &&
+        attachments.length === 0 &&
+        !terminalContextBlocks &&
+        visibleText.length > 0 &&
+        visibleText.length <= PRE_SUBMIT_MAX_TEXT_CHARS
+
+      if (shouldResolvePreSubmit && preSubmitReviewPendingRef.current) {
         return false
       }
 
@@ -201,6 +270,58 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
       }
 
+      if (shouldResolvePreSubmit) {
+        const originalText = visibleText
+
+        preSubmitReviewPendingRef.current = true
+        try {
+          const response = await requestGateway<unknown>(
+            'hooks.pre_submit.resolve',
+            {
+              has_attachments: false,
+              is_approval_context: false,
+              surface: 'desktop',
+              text: originalText
+            },
+            PRE_SUBMIT_RESOLVE_TIMEOUT_MS
+          )
+          const variants = reviewVariantsFromResponse(response)
+
+          if (variants) {
+            const review = await requestPreSubmitReview({ original: originalText, variants })
+
+            if (review.action === 'cancel') {
+              releaseSubmitLock()
+
+              return false
+            }
+            if (review.action === 'rewrite') {
+              const selected = variants.find(
+                variant => variant.kind === review.variantId && variant.text === review.text
+              )
+
+              visibleText = selected?.text ?? originalText
+            }
+          }
+        } catch {
+          // Missing/older backend, timeout, malformed plugin behavior, or review
+          // failure all fail open to the exact sanitized original draft.
+          visibleText = originalText
+        } finally {
+          preSubmitReviewPendingRef.current = false
+        }
+      }
+
+      // Resolving and user review can outlive the selected route. Never insert
+      // or send into a conversation that was not the one reviewed.
+      if (
+        shouldResolvePreSubmit &&
+        (selectedStoredSessionIdRef.current !== selectedStoredSessionId || getRouteToken() !== startingRouteToken)
+      ) {
+        releaseSubmitLock()
+
+        return false
+      }
       const optimisticId = `user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 
       const buildUserMessage = (): ChatMessage => ({

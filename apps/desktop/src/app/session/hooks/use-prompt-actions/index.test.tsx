@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { textPart } from '@/lib/chat-messages'
 import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
+import { requestPreSubmitReview } from '@/store/pre-submit-review'
 import { $busy, $connection, $messages, $sessions, $turnStartedAt, setSessions } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -18,6 +19,12 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn(),
   transcribeAudio: vi.fn()
 }))
+
+vi.mock('@/store/pre-submit-review', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/store/pre-submit-review')>()
+
+  return { ...actual, requestPreSubmitReview: vi.fn() }
+})
 
 // The active id the desktop holds is the *runtime* session id from
 // session.create — deliberately distinct from the stored DB id here, because
@@ -700,6 +707,247 @@ describe('usePromptActions submit / queue drain semantics', () => {
 
     expect(accepted).toBe(false)
     expect(requestGateway).not.toHaveBeenCalledWith('prompt.submit', expect.anything())
+  })
+})
+
+describe('usePromptActions pre-submit review', () => {
+  const original = 'Keep this exact original text.'
+  const variants = [{ kind: 'recommended', title: 'Recommended', text: 'Send this exact selected rewrite.' }]
+
+  const promptSubmitCalls = (requestGateway: ReturnType<typeof vi.fn>) =>
+    requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
+
+  const optimisticUserTexts = (states: Record<string, unknown>[]) =>
+    states.flatMap(state =>
+      Array.isArray(state.messages)
+        ? (state.messages as Array<{ role?: string; parts?: Array<{ text?: string }> }>)
+            .filter(message => message.role === 'user')
+            .flatMap(message => (message.parts ?? []).map(part => part.text))
+        : []
+    )
+
+  beforeEach(() => {
+    vi.mocked(requestPreSubmitReview).mockReset()
+    $busy.set(false)
+    $messages.set([])
+    $composerAttachments.set([])
+  })
+
+  afterEach(() => {
+    cleanup()
+    $busy.set(false)
+    $messages.set([])
+    $composerAttachments.set([])
+    setComposerDraft('')
+    vi.restoreAllMocks()
+  })
+
+  it('cancel leaves the draft and transcript untouched and submits nothing', async () => {
+    setComposerDraft(original)
+    vi.mocked(requestPreSubmitReview).mockResolvedValue({ action: 'cancel' })
+    const states: Record<string, unknown>[] = []
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'hooks.pre_submit.resolve' ? { decision: 'review', original, variants } : {}) as never
+    )
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={state => states.push(state)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(false)
+    expect(requestGateway).toHaveBeenCalledWith('hooks.pre_submit.resolve', {
+      has_attachments: false,
+      is_approval_context: false,
+      surface: 'desktop',
+      text: original
+    }, 45_000)
+    expect(promptSubmitCalls(requestGateway)).toEqual([])
+    expect(states).toEqual([])
+    expect($messages.get()).toEqual([])
+    expect($composerDraft.get()).toBe(original)
+  })
+
+  it.each([
+    ['original', { action: 'original' } as const, original],
+    [
+      'selected rewrite',
+      { action: 'rewrite', variantId: variants[0]!.kind, text: variants[0]!.text } as const,
+      variants[0]!.text
+    ]
+  ])('sends the exact %s once and keeps optimistic history equal to the payload', async (_label, review, expected) => {
+    vi.mocked(requestPreSubmitReview).mockResolvedValue(review)
+    const states: Record<string, unknown>[] = []
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'hooks.pre_submit.resolve' ? { decision: 'review', original, variants } : {}) as never
+    )
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={state => states.push(state)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(true)
+    expect(promptSubmitCalls(requestGateway)).toEqual([
+      ['prompt.submit', { session_id: RUNTIME_SESSION_ID, text: expected }, 1_800_000]
+    ])
+    expect(optimisticUserTexts(states)).toContain(expected)
+    expect(new Set(optimisticUserTexts(states))).toEqual(new Set([expected]))
+  })
+
+  it.each([
+    ['resolver exception', new Error('unknown method')],
+    ['malformed resolver result', { decision: 'review', original, variants: [{ text: 'missing fields' }] }],
+    ['no-change resolver result', { decision: 'no_change', original, metadata: {} }],
+    ['empty review result', { decision: 'review', original, variants: [] }]
+  ])('fails open to the exact original once on %s', async (_label, resolverResult) => {
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'hooks.pre_submit.resolve') {
+        if (resolverResult instanceof Error) {
+          throw resolverResult
+        }
+
+        return resolverResult as never
+      }
+
+      return {} as never
+    })
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(true)
+    expect(promptSubmitCalls(requestGateway)).toEqual([
+      ['prompt.submit', { session_id: RUNTIME_SESSION_ID, text: original }, 1_800_000]
+    ])
+    expect(requestPreSubmitReview).not.toHaveBeenCalled()
+  })
+
+  it('fails open to the exact original once when the review store fails', async () => {
+    vi.mocked(requestPreSubmitReview).mockRejectedValue(new Error('review store unavailable'))
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'hooks.pre_submit.resolve' ? { decision: 'review', original, variants } : {}) as never
+    )
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(true)
+    expect(promptSubmitCalls(requestGateway)).toEqual([
+      ['prompt.submit', { session_id: RUNTIME_SESSION_ID, text: original }, 1_800_000]
+    ])
+  })
+
+  it('drops duplicate direct submits while resolver or review is pending', async () => {
+    let releaseResolver: (value: unknown) => void = () => undefined
+    let releaseReview: (value: { action: 'original' }) => void = () => undefined
+    const resolverPending = new Promise(resolve => (releaseResolver = resolve))
+    const reviewPending = new Promise<{ action: 'original' }>(resolve => (releaseReview = resolve))
+
+    vi.mocked(requestPreSubmitReview).mockReturnValue(reviewPending)
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'hooks.pre_submit.resolve' ? await resolverPending : {}) as never
+    )
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+
+    const first = handle!.submitText(original, { attachments: [] })
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(false)
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'hooks.pre_submit.resolve')).toHaveLength(1)
+
+    releaseResolver({ decision: 'review', original, variants })
+    await waitFor(() => expect(requestPreSubmitReview).toHaveBeenCalledTimes(1))
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(false)
+
+    releaseReview({ action: 'original' })
+    expect(await first).toBe(true)
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'hooks.pre_submit.resolve')).toHaveLength(1)
+    expect(requestPreSubmitReview).toHaveBeenCalledTimes(1)
+    expect(promptSubmitCalls(requestGateway)).toHaveLength(1)
+  })
+
+  it('does not resolve queued, slash-command, or attachment-bearing submits', async () => {
+    const attachment: ComposerAttachment = {
+      id: 'file:notes',
+      kind: 'file',
+      label: 'notes.txt',
+      refText: '@file:notes.txt'
+    }
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'slash.exec') {
+        return { type: 'send', message: 'slash-produced text' } as never
+      }
+
+      return {} as never
+    })
+    const busyRef = { current: false }
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness
+        busyRef={busyRef}
+        onReady={h => (handle = h)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    expect(await handle!.submitText('queued text', { attachments: [], fromQueue: true })).toBe(true)
+    busyRef.current = false
+    $busy.set(false)
+    expect(await handle!.submitText('/goal slash-produced text')).toBe(true)
+    busyRef.current = false
+    $busy.set(false)
+    expect(await handle!.submitText('read this', { attachments: [attachment] })).toBe(true)
+    expect(requestGateway).not.toHaveBeenCalledWith('hooks.pre_submit.resolve', expect.anything())
+  })
+
+  it('rejects over-limit resolver text and variants without truncating either', async () => {
+    const overLimit = 'x'.repeat(100_001)
+    const busyRef = { current: false }
+    const requestGateway = vi.fn(async (method: string) =>
+      (method === 'hooks.pre_submit.resolve'
+        ? { decision: 'review', original, variants: [{ kind: 'too-long', title: 'Too long', text: overLimit }] }
+        : {}) as never
+    )
+    let handle: HarnessHandle | null = null
+
+    await actRender(
+      <Harness
+        busyRef={busyRef}
+        onReady={h => (handle = h)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    expect(await handle!.submitText(original, { attachments: [] })).toBe(true)
+    expect(requestPreSubmitReview).not.toHaveBeenCalled()
+    expect(promptSubmitCalls(requestGateway)[0]?.[1]).toEqual({ session_id: RUNTIME_SESSION_ID, text: original })
+
+    requestGateway.mockClear()
+    busyRef.current = false
+    $busy.set(false)
+    expect(await handle!.submitText(overLimit, { attachments: [] })).toBe(true)
+    expect(requestGateway).not.toHaveBeenCalledWith('hooks.pre_submit.resolve', expect.anything())
+    expect(promptSubmitCalls(requestGateway)[0]?.[1]).toEqual({ session_id: RUNTIME_SESSION_ID, text: overLimit })
   })
 })
 

@@ -171,7 +171,7 @@ describe('PromptOverlays', () => {
       original: 'Original',
       variants: [{ kind: 'rewrite', text: 'Rewrite', title: 'Rewrite option' }]
     })
-    const view = renderPrompts()
+    const view = renderActivePrompts()
 
     view.unmount()
 
