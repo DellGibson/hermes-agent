@@ -216,6 +216,13 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 
+// Desktop auto-read is app-owned audio initiated when an assistant turn
+// completes, not by a click. Chromium's normal autoplay gate can reject that
+// HTMLAudioElement.play() call even though synthesis succeeded, producing a
+// misleading "Read aloud failed" toast. Permit this trusted local app surface
+// to start its own TTS; link-title preview windows remain explicitly muted.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+
 const SOURCE_REPO_ROOT = path.resolve(APP_ROOT, '../..')
 
 // Build-time install stamp -- the git ref this .exe was built against.

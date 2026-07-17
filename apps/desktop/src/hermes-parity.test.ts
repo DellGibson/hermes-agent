@@ -13,6 +13,7 @@ import {
   selectToolsetModel,
   setCuratorPaused,
   setMcpServerEnabled,
+  speakText,
   testMcpServer
 } from './hermes'
 
@@ -115,6 +116,14 @@ describe('Hermes REST parity helpers (hub / mcp / maintenance)', () => {
 
     expect(api).toHaveBeenCalledWith(
       expect.objectContaining({ path: '/api/ops/debug-share', method: 'POST', timeoutMs: 120_000 })
+    )
+  })
+
+  it('speaks text with a TTS-specific timeout for local voice providers', async () => {
+    await speakText('Read this aloud, please.')
+
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/api/audio/speak', method: 'POST', timeoutMs: 180_000 })
     )
   })
 
