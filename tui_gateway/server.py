@@ -165,6 +165,9 @@ except (ValueError, TypeError):
 _WS_ORPHAN_REAP_GRACE_S = max(0.0, _ws_orphan_reap_grace)
 _DETAIL_SECTION_NAMES = ("thinking", "tools", "subagents", "activity")
 _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
+# Public pre-submit RPC limit, measured in Unicode code points. Drafts above
+# 100,000 characters fail open unchanged and are never passed to plugins.
+_PRE_SUBMIT_MAX_TEXT_CHARS = 100_000
 
 # ── Async RPC dispatch (#12546) ──────────────────────────────────────
 # A handful of handlers block the dispatcher loop in entry.py for seconds
@@ -190,6 +193,9 @@ _LONG_HANDLERS = frozenset(
         # responsive; completion is read-only and write_json is lock-guarded.
         "complete.path",
         "complete.slash",
+        # Pre-submit plugins may perform bounded model calls. Keep that latency
+        # off the reader thread; plugin-owned timeouts remain authoritative.
+        "hooks.pre_submit.resolve",
         "llm.oneshot",
         # Pet RPCs hit the network (manifest fetch / spritesheet download) or do
         # per-frame PNG decode/encode (pet.cells): inline they serialize on the
@@ -6620,6 +6626,124 @@ def _main_runtime_from_agent(agent) -> dict | None:
         elif field == "api_key" and callable(value):
             runtime[field] = value
     return runtime or None
+
+
+def _pre_submit_no_change(original: str, status: str, **metadata: Any) -> dict:
+    return {
+        "decision": "no_change",
+        "original": original,
+        "metadata": {"status": status, **metadata},
+    }
+
+
+def _safe_pre_submit_token(value: Any) -> str:
+    if (
+        isinstance(value, str)
+        and 0 < len(value) <= 64
+        and value[0].isalnum()
+        and all(ch.isascii() and (ch.isalnum() or ch in "._:-") for ch in value)
+    ):
+        return value
+    return uuid.uuid4().hex
+
+
+def _pre_submit_surface_allowed(config: dict, surface: str) -> tuple[bool, bool]:
+    """Return ``(enabled, surface_allowed)`` for the generic pre-submit hook."""
+    if not isinstance(config, dict):
+        return False, False
+    hooks = config.get("hooks")
+    if not isinstance(hooks, dict):
+        return False, False
+    hook_config = hooks.get("pre_submit")
+    if not isinstance(hook_config, dict) or hook_config.get("enabled") is not True:
+        return False, False
+
+    # With the overall gate explicitly enabled, desktop is the only default
+    # surface. Any configured surfaces value becomes an explicit allow-list.
+    if "surfaces" not in hook_config:
+        return True, surface == "desktop"
+    surfaces = hook_config.get("surfaces")
+    if isinstance(surfaces, dict):
+        return True, surfaces.get(surface) is True
+    if isinstance(surfaces, list):
+        allowed = {
+            item.strip().lower()
+            for item in surfaces
+            if isinstance(item, str) and item.strip()
+        }
+        return True, surface in allowed
+    if isinstance(surfaces, str):
+        return True, surface == surfaces.strip().lower()
+    return True, False
+
+
+@method("hooks.pre_submit.resolve")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Resolve a draft through enabled generic pre-submit plugin hooks.
+
+    Invalid input, disabled configuration, and all hook/normalization failures
+    fail open without logging caller text or plugin payloads.
+    """
+    supplied_text = params.get("text")
+    if not isinstance(supplied_text, str):
+        return _ok(rid, _pre_submit_no_change("", "invalid_text_type"))
+    original = supplied_text
+    if not original:
+        return _ok(rid, _pre_submit_no_change(original, "empty"))
+    if len(original) > _PRE_SUBMIT_MAX_TEXT_CHARS:
+        return _ok(
+            rid,
+            _pre_submit_no_change(
+                original,
+                "text_too_long",
+                max_text_chars=_PRE_SUBMIT_MAX_TEXT_CHARS,
+            ),
+        )
+
+    raw_surface = params.get("surface", "desktop")
+    if not isinstance(raw_surface, str):
+        return _ok(rid, _pre_submit_no_change(original, "invalid_surface"))
+    surface = raw_surface.strip().lower()
+    if (
+        not surface
+        or len(surface) > 64
+        or not surface[0].isalnum()
+        or not all(
+            ch.isascii() and (ch.isalnum() or ch in "._:-") for ch in surface
+        )
+    ):
+        return _ok(rid, _pre_submit_no_change(original, "invalid_surface"))
+
+    try:
+        enabled, surface_allowed = _pre_submit_surface_allowed(_load_cfg(), surface)
+    except Exception:
+        return _ok(rid, _pre_submit_no_change(original, "disabled"))
+    if not enabled:
+        return _ok(rid, _pre_submit_no_change(original, "disabled"))
+    if not surface_allowed:
+        return _ok(rid, _pre_submit_no_change(original, "surface_disabled"))
+
+    try:
+        from agent.pre_submit_hooks import merge_pre_submit_results
+        from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+        discover_plugins()
+        results = get_plugin_manager().invoke_hook(
+            "pre_submit",
+            text=original,
+            surface=surface,
+            has_attachments=params.get("has_attachments") is True,
+            is_approval_context=params.get("is_approval_context") is True,
+            request_id=_safe_pre_submit_token(rid),
+        )
+        decision = merge_pre_submit_results(results, original_text=original)
+        return _ok(rid, decision)
+    except Exception:
+        # Exception details can contain plugin payloads or caller text. Keep the
+        # log content-free and return only a stable status to the client.
+        logger.warning("pre-submit hook resolution failed")
+        return _ok(rid, _pre_submit_no_change(original, "hook_error"))
 
 
 @method("llm.oneshot")

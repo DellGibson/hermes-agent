@@ -597,6 +597,7 @@ Each hook is documented in full on the **[Event Hooks reference](/user-guide/fea
 
 | Hook | Fires when | Callback signature | Returns |
 |------|-----------|-------------------|---------|
+| `pre_submit` | Before an enabled interactive surface submits a draft | `text: str, surface: str, has_attachments: bool, is_approval_context: bool, request_id: str` | [`no_change` or `review`](#pre_submit-draft-review) |
 | [`pre_tool_call`](/user-guide/features/hooks#pre_tool_call) | Before any tool executes | `tool_name: str, args: dict, task_id: str` | ignored |
 | [`post_tool_call`](/user-guide/features/hooks#post_tool_call) | After any tool returns | `tool_name: str, args: dict, result: str, task_id: str, duration_ms: int` | ignored |
 | [`pre_llm_call`](/user-guide/features/hooks#pre_llm_call) | Once per turn, before the tool-calling loop | `session_id: str, user_message: str, conversation_history: list, is_first_turn: bool, model: str, platform: str` | [context injection](#pre_llm_call-context-injection) |
@@ -609,11 +610,46 @@ Each hook is documented in full on the **[Event Hooks reference](/user-guide/fea
 | `kanban_task_completed` | A kanban task completes (worker process) | `task_id, board, assignee, run_id, profile_name, summary: str \| None` | ignored |
 | `kanban_task_blocked` | A kanban task is blocked (worker process) | `task_id, board, assignee, run_id, profile_name, reason: str \| None` | ignored |
 
-Most hooks are fire-and-forget observers — their return values are ignored. The exception is `pre_llm_call`, which can inject context into the conversation.
+Most hooks are fire-and-forget observers — their return values are ignored. The exceptions are `pre_submit`, which can request an explicit user review before submission, and `pre_llm_call`, which can inject context into the conversation.
 
 All callbacks should accept `**kwargs` for forward compatibility. If a hook callback crashes, it's logged and skipped. Other hooks and the agent continue normally.
 
 The kanban lifecycle hooks fire **after** the board DB change commits, so a callback always sees durable state and can never hold the SQLite write lock. Because kanban workers run as separate `hermes -p <profile> chat -q` subprocesses, `kanban_task_claimed` fires in the **dispatcher** process while `kanban_task_completed` / `kanban_task_blocked` fire in the **worker** process — hook in the dispatcher to observe every transition centrally, or in the worker for per-task in-session context.
+
+### `pre_submit` draft review
+
+`pre_submit` is disabled unless a user explicitly enables it for an interactive surface:
+
+```yaml
+hooks:
+  pre_submit:
+    enabled: true
+    surfaces:
+      desktop: true
+```
+
+The callback receives the exact draft text plus content-free context flags. Return `no_change` to leave the draft untouched, or `review` with one or more user-selectable variants:
+
+```python
+def review_draft(*, text, surface, has_attachments, is_approval_context, **kwargs):
+    if surface != "desktop" or has_attachments or is_approval_context:
+        return {"decision": "no_change"}
+    return {
+        "decision": "review",
+        "variants": [
+            {
+                "kind": "recommended",
+                "title": "Clearer request",
+                "text": "Review the current issue and return evidence-backed next steps.",
+            }
+        ],
+    }
+
+def register(ctx):
+    ctx.register_hook("pre_submit", review_draft)
+```
+
+Hermes validates every result, preserves the caller's exact original text, and uses the first valid review in plugin registration order. Malformed results and callback failures fail open to the original draft. Plugins should not copy raw prompts or model responses into metadata or logs. The generic hook only proposes review options; the interactive surface owns the explicit Cancel, Send original, and Send selected actions.
 
 ### `pre_llm_call` context injection
 

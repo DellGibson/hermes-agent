@@ -845,6 +845,334 @@ def test_tui_tool_output_risk_event_exposes_metadata_without_raw_output(monkeypa
     assert "result" not in events[0][2]
 
 
+def _patch_pre_submit_plugins(monkeypatch, manager, discover=None):
+    import hermes_cli.plugins as plugins
+
+    monkeypatch.setattr(plugins, "discover_plugins", discover or (lambda: None))
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+
+
+def test_pre_submit_resolve_disabled_by_default(monkeypatch):
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            pytest.fail("disabled resolver must not invoke plugins")
+
+    monkeypatch.setattr(server, "_load_cfg", lambda: {})
+    _patch_pre_submit_plugins(
+        monkeypatch,
+        Manager(),
+        discover=lambda: pytest.fail("disabled resolver must not discover plugins"),
+    )
+
+    resp = server._methods["hooks.pre_submit.resolve"](
+        "resolve-disabled",
+        {"text": "do not inspect this", "surface": "desktop"},
+    )
+
+    assert resp["result"] == {
+        "decision": "no_change",
+        "original": "do not inspect this",
+        "metadata": {"status": "disabled"},
+    }
+
+
+@pytest.mark.parametrize("surfaces", [{"desktop": True}, ["desktop"], "desktop"])
+def test_pre_submit_resolve_uses_plugin_hook(monkeypatch, surfaces):
+    original = "\n  Café 🧪\tkeep  \r\n"
+    calls = []
+
+    class Manager:
+        def invoke_hook(self, hook_name, **kwargs):
+            calls.append((hook_name, kwargs))
+            return [
+                {
+                    "decision": "review",
+                    "original": "plugin copy must not win",
+                    "plugin": "safe_plugin",
+                    "variants": [
+                        {
+                            "kind": " recommended ",
+                            "title": " Suggested ",
+                            "text": "Keep exact replacement whitespace  ",
+                        }
+                    ],
+                    "metadata": {"raw": "must not pass through"},
+                }
+            ]
+
+    discoveries = []
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {
+            "hooks": {
+                "pre_submit": {"enabled": True, "surfaces": surfaces}
+            }
+        },
+    )
+    _patch_pre_submit_plugins(
+        monkeypatch, Manager(), discover=lambda: discoveries.append("discover")
+    )
+
+    resp = server._methods["hooks.pre_submit.resolve"](
+        "resolve-safe-1",
+        {
+            "text": original,
+            "surface": "desktop",
+            "has_attachments": True,
+            "is_approval_context": True,
+        },
+    )
+
+    assert discoveries == ["discover"]
+    assert calls == [
+        (
+            "pre_submit",
+            {
+                "text": original,
+                "surface": "desktop",
+                "has_attachments": True,
+                "is_approval_context": True,
+                "request_id": "resolve-safe-1",
+            },
+        )
+    ]
+    assert resp["result"] == {
+        "decision": "review",
+        "original": original,
+        "variants": [
+            {
+                "kind": "recommended",
+                "title": "Suggested",
+                "text": "Keep exact replacement whitespace  ",
+            }
+        ],
+        "metadata": {
+            "original_length": len(original),
+            "result_count": 1,
+            "valid_review_count": 1,
+            "selected_result_index": 0,
+            "trace": [
+                {
+                    "index": 0,
+                    "plugin": "safe_plugin",
+                    "status": "review",
+                    "variant_count": 1,
+                    "valid_variant_count": 1,
+                }
+            ],
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "surfaces",
+    [
+        {"desktop": False, "cli": True},
+        ["cli"],
+        "cli",
+        42,
+    ],
+)
+def test_pre_submit_resolve_surface_disabled_does_not_discover(monkeypatch, surfaces):
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            pytest.fail("disabled surface must not invoke plugins")
+
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {
+            "hooks": {
+                "pre_submit": {"enabled": True, "surfaces": surfaces}
+            }
+        },
+    )
+    _patch_pre_submit_plugins(
+        monkeypatch,
+        Manager(),
+        discover=lambda: pytest.fail("disabled surface must not discover plugins"),
+    )
+
+    resp = server._methods["hooks.pre_submit.resolve"](
+        "surface-disabled", {"text": "original", "surface": "desktop"}
+    )
+
+    assert resp["result"] == {
+        "decision": "no_change",
+        "original": "original",
+        "metadata": {"status": "surface_disabled"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_original", "expected_status"),
+    [
+        ({"text": ""}, "", "empty"),
+        ({}, "", "invalid_text_type"),
+        ({"text": {"attacker": "object"}}, "", "invalid_text_type"),
+        ({"text": "valid", "surface": ["desktop"]}, "valid", "invalid_surface"),
+    ],
+)
+def test_pre_submit_resolve_empty_or_invalid_input_fails_open_without_plugins(
+    monkeypatch, params, expected_original, expected_status
+):
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            pytest.fail("invalid input must not invoke plugins")
+
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {"hooks": {"pre_submit": {"enabled": True}}},
+    )
+    _patch_pre_submit_plugins(
+        monkeypatch,
+        Manager(),
+        discover=lambda: pytest.fail("invalid input must not discover plugins"),
+    )
+
+    resp = server._methods["hooks.pre_submit.resolve"]("invalid-input", params)
+
+    assert resp["result"] == {
+        "decision": "no_change",
+        "original": expected_original,
+        "metadata": {"status": expected_status},
+    }
+
+
+def test_pre_submit_resolve_rejects_overlong_text_without_truncating_original(monkeypatch):
+    original = "x" * (server._PRE_SUBMIT_MAX_TEXT_CHARS + 1)
+
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            pytest.fail("overlong text must not invoke plugins")
+
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {"hooks": {"pre_submit": {"enabled": True}}},
+    )
+    _patch_pre_submit_plugins(
+        monkeypatch,
+        Manager(),
+        discover=lambda: pytest.fail("overlong text must not discover plugins"),
+    )
+
+    resp = server._methods["hooks.pre_submit.resolve"](
+        "overlong", {"text": original, "surface": "desktop"}
+    )
+
+    assert resp["result"]["decision"] == "no_change"
+    assert resp["result"]["original"] == original
+    assert resp["result"]["metadata"] == {
+        "status": "text_too_long",
+        "max_text_chars": server._PRE_SUBMIT_MAX_TEXT_CHARS,
+    }
+
+
+def test_pre_submit_resolve_manager_exception_fails_open_without_raw_logs_or_metadata(
+    monkeypatch, caplog
+):
+    original = "RAW_CALLER_TEXT_9012"
+
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            raise RuntimeError("RAW_PLUGIN_PAYLOAD_3456")
+
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {"hooks": {"pre_submit": {"enabled": True}}},
+    )
+    _patch_pre_submit_plugins(monkeypatch, Manager())
+
+    resp = server._methods["hooks.pre_submit.resolve"](
+        "manager-error", {"text": original, "surface": "desktop"}
+    )
+
+    assert resp["result"] == {
+        "decision": "no_change",
+        "original": original,
+        "metadata": {"status": "hook_error"},
+    }
+    assert original not in caplog.text
+    assert "RAW_PLUGIN_PAYLOAD_3456" not in caplog.text
+    assert "RAW_PLUGIN_PAYLOAD_3456" not in json.dumps(resp["result"]["metadata"])
+
+
+def test_pre_submit_resolve_malformed_result_fails_open_without_plugin_payload(
+    monkeypatch, caplog
+):
+    original = "  exact original Ω  "
+
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            return [
+                {
+                    "decision": "review",
+                    "variants": [{"kind": "x", "title": "X", "text": ""}],
+                    "metadata": {"raw": "RAW_PLUGIN_PAYLOAD_7890"},
+                }
+            ]
+
+    monkeypatch.setattr(
+        server,
+        "_load_cfg",
+        lambda: {"hooks": {"pre_submit": {"enabled": True}}},
+    )
+    _patch_pre_submit_plugins(monkeypatch, Manager())
+
+    resp = server._methods["hooks.pre_submit.resolve"](
+        "malformed", {"text": original, "surface": "desktop"}
+    )
+
+    assert resp["result"]["decision"] == "no_change"
+    assert resp["result"]["original"] == original
+    metadata_json = json.dumps(resp["result"]["metadata"])
+    assert "RAW_PLUGIN_PAYLOAD_7890" not in metadata_json
+    assert "RAW_PLUGIN_PAYLOAD_7890" not in caplog.text
+
+
+def test_pre_submit_resolve_uses_profile_scoped_config(monkeypatch, tmp_path):
+    profile_home = tmp_path / "profiles" / "reviewer"
+    profile_home.mkdir(parents=True)
+    (profile_home / "config.yaml").write_text(
+        "hooks:\n  pre_submit:\n    enabled: true\n    surfaces: desktop\n",
+        encoding="utf-8",
+    )
+    discoveries = []
+
+    class Manager:
+        def invoke_hook(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(server, "_profile_home", lambda profile: profile_home)
+    _patch_pre_submit_plugins(
+        monkeypatch, Manager(), discover=lambda: discoveries.append("discover")
+    )
+    server._cfg_cache = None
+    server._cfg_mtime = None
+    server._cfg_path = None
+    try:
+        resp = server._methods["hooks.pre_submit.resolve"](
+            "profile-resolve",
+            {"profile": "reviewer", "text": "profile draft", "surface": "desktop"},
+        )
+    finally:
+        server._cfg_cache = None
+        server._cfg_mtime = None
+        server._cfg_path = None
+
+    assert discoveries == ["discover"]
+    assert resp["result"]["decision"] == "no_change"
+    assert resp["result"]["original"] == "profile draft"
+
+
+def test_pre_submit_resolve_is_classified_as_long_handler():
+    assert "hooks.pre_submit.resolve" in server._LONG_HANDLERS
+
+
 def test_dispatch_rejects_non_object_request():
     resp = server.dispatch([])
 
