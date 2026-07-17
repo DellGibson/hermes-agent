@@ -14,6 +14,25 @@ import { sanitizeTextForSpeech } from './speech-text'
 // tick, so legitimately long speech is never cut off).
 const PLAYBACK_STALL_MS = 15_000
 
+const MEDIA_ERROR_LABELS: Record<number, string> = {
+  1: 'playback aborted',
+  2: 'network error while loading audio',
+  3: 'audio decode failed',
+  4: 'audio format is not supported'
+}
+
+function playbackFailure(audio: HTMLAudioElement, cause?: unknown): Error {
+  const causeText = cause instanceof Error ? `${cause.name}: ${cause.message}` : ''
+
+  const mediaText = audio.error
+    ? `${MEDIA_ERROR_LABELS[audio.error.code] ?? 'media error'} (code ${audio.error.code}${audio.error.message ? `: ${audio.error.message}` : ''})`
+    : ''
+
+  const detail = [causeText, mediaText].filter(Boolean).join('; ')
+
+  return new Error(detail ? `Playback failed: ${detail}` : 'Playback failed')
+}
+
 let currentAudio: HTMLAudioElement | null = null
 let currentStop: (() => void) | null = null
 let sequence = 0
@@ -114,9 +133,9 @@ export async function playSpeechText(text: string, options: VoicePlaybackOptions
         resolve()
       }
 
-      const onError = () => {
+      const onError = (cause?: unknown) => {
         cleanup()
-        reject(new Error('Playback failed'))
+        reject(playbackFailure(audio, cause))
       }
 
       currentStop = () => {
@@ -140,6 +159,9 @@ export async function playSpeechText(text: string, options: VoicePlaybackOptions
 
     return true
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`[voice-playback] ${options.source} failed: ${message}`)
+
     if (isCurrent()) {
       currentStop = null
       currentAudio = null
